@@ -1,0 +1,631 @@
+"""Semantic page layout followed by personalized, seeded stroke synthesis."""
+import hashlib
+import copy
+import math
+import random
+import re
+import threading
+import time
+import textwrap
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from . import marks
+from .neural import CHARS, EngineUnavailable, NeuralPen
+from .personal_pen import PersonalStrokePen, has_personal_checkpoint, personal_checkpoint_path
+from .plots import plot_segments
+from .references import DEFAULT_DYNAMICS, DEFAULT_LAYOUT_STYLE, image_lines
+from .schema import InvalidInput, page_spec
+
+
+class Builder:
+    def __init__(self,store,profile,spec,seed,cancel=None,progress=None,block_seeds=None):
+        self.store,self.profile,self.spec,self.seed = store,profile,spec,seed
+        self.cancel,self.progress = cancel or (lambda:False),progress or (lambda *args:None)
+        self.pages,self.mapping,self.warnings=[],[],[]
+        self.clock=0
+        self.pen,self.personal_pen,self.styles=None,None,None
+        self.style=profile['style']
+        self.dynamics={**DEFAULT_DYNAMICS,**profile.get('dynamics',{})}
+        self.layout_style={**DEFAULT_LAYOUT_STYLE,**profile.get('layoutStyle',{})}
+        self.block_seeds=block_seeds or {}
+        self.new_page()
+
+    def new_page(self):
+        self.page={'id':str(uuid.uuid5(uuid.NAMESPACE_URL,f'nh:{self.seed}:page:{len(self.pages)}')),
+                   'paper':self.spec['paper'].copy(),'width':794,'height':1123,'strokes':[]}
+        self.pages.append(self.page)
+        self.y=74
+
+    def check(self):
+        if self.cancel():raise InterruptedError('Generation canceled. Your saved notebook is unchanged.')
+
+    def ensure_space(self,height):
+        if height>997:
+            raise InvalidInput('This block is taller than a page. Split it into smaller blocks.')
+        if self.y+height>1071:self.new_page()
+
+    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0):
+        if not path:return
+        stroke=marks.make_stroke(path,self.rng,self.style,x,y,width,height,self.clock,
+                                 variation=variation,pin=pin,dynamics=self.dynamics,overshoot=overshoot)
+        if any(not math.isfinite(p[k]) for p in stroke['points'] for k in ('x','y','p','t')):
+            raise InvalidInput('This block produced invalid ink. Adjust its content and try again.')
+        for p in stroke['points']:
+            if p['x']<-8 or p['x']>802 or p['y']<-8 or p['y']>1131:
+                raise InvalidInput('This block extends beyond the paper. Reduce its size or adjust its coordinates.')
+            p['x']=min(794.0,max(0.0,p['x']))
+            p['y']=min(1123.0,max(0.0,p['y']))
+        self.page['strokes'].append(stroke)
+        self.clock=stroke['points'][-1]['t']+self.rng.uniform(65,140)
+
+    def _run_pen(self,content,seed,progress_cb):
+        models_dir=self.store.root/'models'
+        if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
+            self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
+        if self.personal_pen is not None:
+            return self.personal_pen.write(content,seed,self.cancel,progress_cb)
+        if self.pen is None:
+            self.pen=NeuralPen(models_dir)
+            self.styles=self.pen.styles(image_lines(self.store,self.profile))
+        style=self.rng.choice(self.styles)
+        if len(self.styles)>1 and self.style.get('variation',.65)>.2:
+            other=self.rng.choice(self.styles)
+            if style.shape==other.shape:
+                alpha=self.rng.uniform(.15,.45)
+                style=style*(1-alpha)+other*alpha
+        return self.pen.write(content,style,seed,self.cancel,progress_cb)
+
+    def neural(self,content,height):
+        self.check()
+        rows=self._run_pen(content,self.rng.randrange(2**31),
+                           lambda p:self.progress(self.block_index,f'Writing block {self.block_index+1}',p))
+        positions=[]
+        x,y=0.,0.
+        current=[]
+        for dx,dy,lift in rows:
+            x,y=x+float(dx),y-float(dy)
+            if lift>.5:
+                if len(current)>1:positions.append(current)
+                current=[(x,y)]
+            else:current.append((x,y))
+        if len(current)>1:positions.append(current)
+        points=[p for path in positions for p in path]
+        if not points:raise EngineUnavailable('The handwriting engine returned an empty line. Try another reference crop.')
+        minx,miny=min(p[0] for p in points),min(p[1] for p in points)
+        maxx,maxy=max(p[0] for p in points),max(p[1] for p in points)
+        scale=height/max(maxy-miny,.01)
+        return [[((x-minx)*scale,(y-miny)*scale) for x,y in path] for path in positions],(maxx-minx)*scale
+
+    def glyph(self,char,x,y,width,height):
+        personal=marks.personal_paths(self.store,self.profile,char,self.rng)
+        if personal:
+            paths=personal
+        elif char in CHARS and not char.isspace():
+            paths,advance=self.neural(char,height)
+            factor=min(1,width/max(advance,.01))
+            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined')
+            for path in paths:self.emit(path,x,y,factor,1,variation=True)
+            return
+        else:
+            paths=marks.symbol_paths(char)
+            if paths is None:
+                raise InvalidInput(f'Add a labeled reference for the symbol “{char}” to generate this equation.')
+            warning=f'Provisional symbol: {char}. Add your own example to refine its shape.'
+            if warning not in self.warnings:self.warnings.append(warning)
+        for path in paths:self.emit(path,x,y,width,height)
+
+    def write_run(self,content,x,y,size=18,max_width=690):
+        if not content.strip():return
+        personal=marks.personal_paths(self.store,self.profile,content,self.rng)
+        if personal:
+            for path in personal:self.emit(path,x,y,min(max_width,size*len(content)*.55),size)
+            return
+        unsupported=[c for c in content if c not in CHARS]
+        if not unsupported:
+            allow_tilt=self.spec['paper']['style']!='lined'
+            variation=self.style.get('variation',.65)
+            # Break long lines into organic phrase chunks when variation is active so consecutive words drift subtly
+            if allow_tilt and variation>.25 and len(content)>24 and ' ' in content:
+                words=content.split(' ')
+                chunks,buf=[],''
+                for w in words:
+                    cand=(buf+' '+w).strip()
+                    if buf and len(cand)>18:
+                        chunks.append(buf);buf=w
+                    else:
+                        buf=cand
+                if buf:chunks.append(buf)
+                if len(chunks)>1:
+                    cx=x
+                    rem=max_width
+                    for chunk in chunks:
+                        chunk_w=min(rem,max(size*.9,size*.56*len(chunk)))
+                        self.write_run(chunk,cx,y+(self.rng.uniform(-1.3,1.3)*variation),size,chunk_w)
+                        gap=size*(.32+self.rng.uniform(-.06,.14)*variation)
+                        cx+=chunk_w+gap
+                        rem=max(8,max_width-(cx-x))
+                        if rem<=12:break
+                    return
+            paths,advance=self.neural(content,size)
+            scale=min(1,max_width/max(advance,.01))
+            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt)
+            for path in paths:self.emit(path,x,y,scale,scale,variation=True)
+            return
+        # Split only at unsupported punctuation; letter connections within each run remain generative.
+        portions=re.findall(r'['+re.escape(CHARS)+r']+|[^'+re.escape(CHARS)+r']',content)
+        for portion in portions:
+            portion_width=min(max_width,size*.55*len(portion))
+            if len(portion)==1 and portion not in CHARS:
+                self.glyph(portion,x,y,size*.65,size)
+            elif portion.strip():
+                self.write_run(portion,x,y,size,portion_width)
+            x+=portion_width
+            max_width=max(1,max_width-portion_width)
+
+    def paragraph(self,block):
+        size=self.style.get('height',18)*(1.45 if block['kind']=='heading' else 1)
+        spacing=max(self.spec['paper']['spacing'],size*1.3)
+        is_lined=self.spec['paper']['style']=='lined'
+        if is_lined:
+            rule=self.spec['paper']['spacing']
+            self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
+            spacing=math.ceil(spacing/rule)*rule
+        limit=min(100,max(10,int(690/(size*.57))))
+        margin_jit=0.0 if is_lined else self.layout_style.get('margin_jitter',4.0)*self.style.get('variation',.65)
+        line_jit=0.0 if is_lined else self.layout_style.get('line_spacing_jitter',2.0)*self.style.get('variation',.65)
+        for paragraph in block['text'].split('\n'):
+            if not paragraph:
+                self.y+=spacing;continue
+            lines=textwrap.wrap(paragraph,width=limit,replace_whitespace=False,break_on_hyphens=False)
+            for content in lines:
+                self.check();self.ensure_space(spacing)
+                indent=len(content)-len(content.lstrip(' '))
+                dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                start_x=max(24.0,52+dx+indent*size*.55)
+                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,690-dx-indent*size*.55))
+                self.y+=spacing+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+
+    def equation(self,block):
+        scale=min(1,690/max(1,block['width']),900/max(1,block['height']))
+        height=block['height']*scale
+        self.ensure_space(height+24)
+        y=self.y
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.5
+        for token in block['tokens']:
+            self.check()
+            x,top=52+token['x']*scale,y+token['y']*scale
+            w,h=max(.8,token['width']*scale),max(1,token['height']*scale)
+            if token['rule']:
+                self.emit(marks.line((0,0),(w,0)),x,top,pin=False,overshoot=overshoot)
+            else:
+                value=token['text'].strip()
+                for index,char in enumerate(value):
+                    self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
+        self.y+=height+24
+
+    def plot(self,block):
+        self.ensure_space(285)
+        geometry=plot_segments(block,620,240)
+        x,y=64,self.y
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
+        for path in geometry['axes']:
+            self.emit(marks.polyline(path),x,y,pin=False,overshoot=overshoot)
+        xmin,xmax,ymin,ymax=geometry['range']
+        axis_y=240-(0-ymin)/(ymax-ymin)*240 if ymin<=0<=ymax else 240
+        axis_x=(0-xmin)/(xmax-xmin)*620 if xmin<=0<=xmax else 0
+        for i in range(1,10):
+            px=620*i/10+self.rng.uniform(-.7,.7)
+            tick=self.rng.uniform(2.5,4.2)
+            self.emit(marks.line((px,axis_y-tick),(px,axis_y+tick)),x,y,pin=False)
+        for i in range(1,6):
+            py=240*i/6+self.rng.uniform(-.7,.7)
+            tick=self.rng.uniform(2.5,4.2)
+            self.emit(marks.line((axis_x-tick,py),(axis_x+tick,py)),x,y,pin=False)
+        for path in geometry['paths']:
+            if block.get('mode')=='scatter':
+                for px,py in path:self.emit(marks.sketchy_ellipse(px,py,1.9,1.9,self.rng,overshoot*.4,16),x,y,variation=True)
+            elif len(path)>1:self.emit(path,x,y,pin=False)
+        if block.get('labels'):
+            self.write_run('x',x+625,y+axis_y-8,12,16)
+            self.write_run('y',x+axis_x+8,y-14,12,16)
+            for i in (0,2,4,6,8,10):
+                px=620*i/10
+                value=xmin+(xmax-xmin)*i/10
+                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+8,11,50)
+            for i in (1,2,4,5):
+                py=240*i/6
+                value=ymax-(ymax-ymin)*i/6
+                self.write_run(f'{value:.3g}',x+axis_x+6,y+py-5,11,50)
+        self.mapping[-1]['plotRange']=geometry['range']
+        self.y+=285
+
+    def diagram(self,block):
+        required=max(max(e['y'],e['y']+e['height']) for e in block['elements'])+32
+        self.ensure_space(required)
+        x,y=52,self.y
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
+        roundness=self.layout_style.get('corner_roundness',.25)
+        for element in block['elements']:
+            self.check()
+            px,py=element['x'],element['y']
+            w,h=element['width'],element['height']
+            shape=element['shape']
+            if shape=='circle':
+                paths=[marks.sketchy_ellipse(px+w/2,py+h/2,w/2,abs(h)/2,self.rng,overshoot)]
+            elif shape=='rectangle':
+                paths=marks.sketchy_polygon([(px,py),(px+w,py),(px+w,py+h),(px,py+h)],self.rng,overshoot)
+            elif shape=='rounded':
+                paths=[marks.sketchy_rounded_rect(px,py,w,abs(h),max(4,min(w,abs(h))*roundness),self.rng,overshoot)]
+            elif shape=='triangle':
+                paths=marks.sketchy_polygon([(px+w/2,py),(px+w,py+h),(px,py+h)],self.rng,overshoot)
+            elif shape=='diamond':
+                paths=marks.sketchy_polygon([(px+w/2,py),(px+w,py+h/2),(px+w/2,py+h),(px,py+h/2)],self.rng,overshoot)
+            elif shape=='brace':
+                mx=px+w*.5
+                paths=[marks.polyline([(px+w,py),(mx,py+h*.12),(mx,py+h*.42),(px,py+h*.5),(mx,py+h*.58),(mx,py+h*.88),(px+w,py+h)])]
+            elif shape in ('line','arrow','curved_arrow'):
+                if shape=='curved_arrow':
+                    mx,my=px+w*.5-h*.18,py+h*.5+w*.18
+                    paths=[marks.quadratic_curve((px,py),(mx,my),(px+w,py+h))]
+                    angle=math.atan2(py+h-my,px+w-mx)
+                else:
+                    paths=[marks.line((px,py),(px+w,py+h))]
+                    angle=math.atan2(h,w)
+                if shape in ('arrow','curved_arrow'):
+                    a_len=self.rng.uniform(10.5,13.5)
+                    b_len=self.rng.uniform(10.5,13.5)
+                    a=(px+w-a_len*math.cos(angle-self.rng.uniform(.38,.52)),py+h-a_len*math.sin(angle-self.rng.uniform(.38,.52)))
+                    b=(px+w-b_len*math.cos(angle+self.rng.uniform(.38,.52)),py+h-b_len*math.sin(angle+self.rng.uniform(.38,.52)))
+                    paths.append(marks.polyline([a,(px+w,py+h),b]))
+            else:
+                paths=[]
+            is_connector = shape in ('line', 'arrow', 'curved_arrow')
+            for path in paths:
+                self.emit(path, x, y, pin=is_connector, overshoot=0.0 if is_connector else overshoot*.7)
+            if element.get('label'):
+                self.write_run(element['label'],x+px+5,y+py+5,16,min(685-px,max(50,w-10)))
+        self.y+=required
+
+    def table(self,block):
+        headers=block.get('headers') or []
+        rows=block['rows']
+        col_count=len(rows[0])
+        borders=block.get('borders') or self.layout_style.get('table_borders','open')
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
+        table_w=684.0
+        weights=block.get('columnWidths')
+        if not weights:
+            weights=[]
+            for c in range(col_count):
+                longest=max([len(headers[c]) if c<len(headers) else 0]+[len(r[c]) for r in rows])
+                weights.append(max(5,longest))
+        total_w=sum(weights)
+        col_widths=[table_w*w/total_w for w in weights]
+        col_xs=[52.0]
+        for cw in col_widths[:-1]:col_xs.append(col_xs[-1]+cw)
+        text_size=max(12.0,min(17.0,self.style.get('height',18)*.88))
+
+        def measure_row(cells):
+            wrapped=[]
+            max_lines=1
+            for c_idx,cell in enumerate(cells):
+                limit=max(4,int((col_widths[c_idx]-14)/(text_size*.55)))
+                lines=textwrap.wrap(cell,width=limit,replace_whitespace=False,break_on_hyphens=False) if cell else []
+                wrapped.append(lines)
+                max_lines=max(max_lines,len(lines))
+            return wrapped,max(30.0,max_lines*(text_size*1.32)+12.0)
+
+        def draw_row_text(wrapped,row_y):
+            for c_idx,lines in enumerate(wrapped):
+                cx=col_xs[c_idx]+7.0+self.rng.uniform(-1.2,1.2)
+                for l_idx,line_text in enumerate(lines):
+                    if line_text.strip():
+                        self.write_run(line_text,cx,row_y+6.0+l_idx*(text_size*1.32),text_size,max(20.0,col_widths[c_idx]-14.0))
+
+        def draw_h_rule(y_pos,double=False):
+            self.emit(marks.line((52.0,y_pos),(52.0+table_w,y_pos)),0,0,pin=False,overshoot=overshoot)
+            if double:
+                self.emit(marks.line((53.0,y_pos+3.0),(51.0+table_w,y_pos+2.5)),0,0,pin=False,overshoot=overshoot*.6)
+
+        def draw_v_rules(y_top,y_bot,include_outer):
+            indices=range(col_count+1) if include_outer else range(1,col_count)
+            for idx in indices:
+                vx=52.0+table_w if idx==col_count else col_xs[idx]
+                vx+=self.rng.uniform(-1.0,1.0)
+                self.emit(marks.line((vx,y_top),(vx,y_bot)),0,0,pin=False,overshoot=overshoot)
+
+        header_measured=measure_row(headers) if headers else None
+        first_row_measured=measure_row(rows[0])
+        min_needed=(header_measured[1] if header_measured else 0)+first_row_measured[1]+16.0
+        self.ensure_space(min(min_needed,980.0))
+
+        section_top=self.y
+        if borders=='full':
+            draw_h_rule(section_top)
+        if header_measured:
+            draw_row_text(header_measured[0],self.y)
+            self.y+=header_measured[1]
+            draw_h_rule(self.y,double=(borders in ('open','minimal')))
+            if borders in ('open','minimal'):self.y+=3.0
+
+        for r_idx,row in enumerate(rows):
+            self.check()
+            wrapped,row_h=measure_row(row)
+            if self.y+row_h>1068.0:
+                if borders in ('open','full'):
+                    draw_v_rules(section_top,self.y,borders=='full')
+                if borders=='full':draw_h_rule(self.y)
+                self.new_page()
+                section_top=self.y
+                if borders=='full':draw_h_rule(section_top)
+                if header_measured:
+                    draw_row_text(header_measured[0],self.y)
+                    self.y+=header_measured[1]
+                    draw_h_rule(self.y,double=(borders in ('open','minimal')))
+                    if borders in ('open','minimal'):self.y+=3.0
+            draw_row_text(wrapped,self.y)
+            self.y+=row_h
+            if borders in ('full','horizontal') and (r_idx<len(rows)-1 or borders=='full'):
+                draw_h_rule(self.y)
+
+        if borders in ('open','full'):
+            draw_v_rules(section_top,self.y,borders=='full')
+        self.y+=14.0
+
+    def tree(self,block):
+        root=copy.deepcopy(block['root'])
+        orientation=block.get('orientation') or self.layout_style.get('tree_orientation','top-down')
+        node_shape=block.get('nodeShape') or self.layout_style.get('tree_node_shape','underline')
+        edge_style=block.get('edgeStyle','curved')
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
+
+        def measure(node):
+            children=node.get('children') or []
+            if not children:
+                node['_leaves']=1;node['_depth']=1;return
+            for child in children:measure(child)
+            node['_leaves']=sum(c['_leaves'] for c in children)
+            node['_depth']=1+max(c['_depth'] for c in children)
+
+        measure(root)
+        total_leaves=max(1,root['_leaves'])
+        max_depth=max(1,root['_depth'])
+
+        if orientation=='top-down':
+            level_h=min(108.0,max(68.0,620.0/max(1,max_depth)))
+            total_h=max(140.0,max_depth*level_h+20.0)
+            self.ensure_space(min(980.0,total_h))
+            origin_y=self.y+26.0
+            span_w=680.0
+            node_w=min(138.0,max(66.0,span_w/max(1.4,total_leaves*1.08)))
+            node_h=30.0
+            def place(node,x0,x1,depth):
+                cx=(x0+x1)*.5+self.rng.uniform(-4.0,4.0)*self.style.get('variation',.65)
+                cy=origin_y+depth*level_h+self.rng.uniform(-2.5,2.5)*self.style.get('variation',.65)
+                node['_pos']=(max(52+node_w*.5,min(742-node_w*.5,cx)),min(1055.0,cy))
+                cur=x0
+                for child in node.get('children') or []:
+                    cw=(x1-x0)*(child['_leaves']/node['_leaves'])
+                    place(child,cur,cur+cw,depth+1)
+                    cur+=cw
+            place(root,52.0,52.0+span_w,0)
+            used_h=max_depth*level_h+24.0
+        else:
+            row_h=min(68.0,max(42.0,780.0/total_leaves))
+            total_h=max(120.0,total_leaves*row_h+20.0)
+            self.ensure_space(min(980.0,total_h))
+            origin_y=self.y+18.0
+            level_w=min(180.0,650.0/max(1,max_depth))
+            node_w=min(134.0,max(64.0,level_w*.78))
+            node_h=28.0
+            def place_lr(node,y0,y1,depth):
+                cx=52.0+node_w*.5+depth*level_w+self.rng.uniform(-3.0,3.0)*self.style.get('variation',.65)
+                cy=(y0+y1)*.5+self.rng.uniform(-3.0,3.0)*self.style.get('variation',.65)
+                node['_pos']=(min(742-node_w*.5,cx),min(1055.0,cy))
+                cur=y0
+                for child in node.get('children') or []:
+                    ch=(y1-y0)*(child['_leaves']/node['_leaves'])
+                    place_lr(child,cur,cur+ch,depth+1)
+                    cur+=ch
+            place_lr(root,origin_y,origin_y+total_leaves*row_h,0)
+            used_h=total_leaves*row_h+24.0
+
+        label_size=max(11.0,min(15.0,node_h*.52))
+
+        def render_node(node):
+            self.check()
+            nx,ny=node['_pos']
+            for child in node.get('children') or []:
+                cx,cy=child['_pos']
+                if orientation=='top-down':
+                    p0,p1=(nx,ny+node_h*.52),(cx,cy-node_h*.52)
+                    ctrl=((p0[0]+p1[0])*.5+self.rng.uniform(-8,8),(p0[1]+p1[1])*.5)
+                    elbow=[(p0[0],(p0[1]+p1[1])*.5),(p1[0],(p0[1]+p1[1])*.5)]
+                else:
+                    p0,p1=(nx+node_w*.5,ny),(cx-node_w*.5,cy)
+                    ctrl=((p0[0]+p1[0])*.5,(p0[1]+p1[1])*.5+self.rng.uniform(-8,8))
+                    elbow=[((p0[0]+p1[0])*.5,p0[1]),((p0[0]+p1[0])*.5,p1[1])]
+                if edge_style=='straight':
+                    self.emit(marks.line(p0,p1),0,0,pin=False,overshoot=overshoot*.5)
+                elif edge_style=='elbow':
+                    self.emit(marks.polyline([p0,*elbow,p1]),0,0,pin=False,overshoot=overshoot*.4)
+                else:
+                    self.emit(marks.quadratic_curve(p0,ctrl,p1),0,0,pin=False,overshoot=overshoot*.5)
+
+            bx,by=nx-node_w*.5,ny-node_h*.5
+            if node_shape=='underline':
+                self.emit(marks.line((bx+4,ny+node_h*.45),(bx+node_w-4,ny+node_h*.45)),0,0,pin=False,overshoot=overshoot*.8)
+            elif node_shape=='box':
+                for seg in marks.sketchy_polygon([(bx,by),(bx+node_w,by),(bx+node_w,by+node_h),(bx,by+node_h)],self.rng,overshoot):
+                    self.emit(seg,0,0,pin=False)
+            elif node_shape=='pill':
+                self.emit(marks.sketchy_rounded_rect(bx,by,node_w,node_h,node_h*.45,self.rng,overshoot),0,0,pin=False)
+            elif node_shape=='circle':
+                self.emit(marks.sketchy_ellipse(nx,ny,node_w*.54,node_h*.68,self.rng,overshoot),0,0,pin=False)
+
+            text_w=max(24.0,node_w-10.0)
+            self.write_run(node['label'],bx+5.0,ny-label_size*.55,label_size,text_w)
+            for child in node.get('children') or []:
+                render_node(child)
+
+        render_node(root)
+        self.y+=used_h
+
+    def build(self):
+        for index,block in enumerate(self.spec['blocks']):
+            self.check()
+            self.block_index=index
+            derived=int.from_bytes(hashlib.sha256(f'{self.seed}:{block["id"]}'.encode()).digest()[:4],'big')
+            block_seed=self.block_seeds.setdefault(block['id'],derived)
+            self.rng=random.Random(block_seed)
+            self.mapping.append({'id':block['id'],'kind':block['kind'],'pages':[],'strokeIds':[],
+                                 'layoutStart':{'page':len(self.pages)-1,'y':self.y,'t':self.clock}})
+            before={page['id']:len(page['strokes']) for page in self.pages}
+            self.progress(index,f'Preparing block {index+1}',0)
+            if block['kind'] in ('text','heading'):self.paragraph(block)
+            elif block['kind']=='math':self.equation(block)
+            elif block['kind']=='plot':self.plot(block)
+            elif block['kind']=='table':self.table(block)
+            elif block['kind']=='tree':self.tree(block)
+            else:self.diagram(block)
+            for page in self.pages:
+                created=page['strokes'][before.get(page['id'],0):]
+                if created:
+                    self.mapping[-1]['pages'].append(page['id'])
+                    self.mapping[-1]['strokeIds'].extend(stroke['id'] for stroke in created)
+            self.y+=12
+            self.mapping[-1]['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'t':self.clock}
+            self.progress(index,f'Completed block {index+1}',1)
+        return self.pages,self.mapping,self.warnings
+
+
+def regenerate_block(store,profile,previous,spec,selected,seed,cancel,progress):
+    """Replace one allocated block, preserving every other stored stroke exactly."""
+    old=next(block for block in previous['blocks'] if block['id']==selected)
+    if 'layoutStart' not in old:
+        raise InvalidInput('This notebook predates block regeneration. Write a new revision first.')
+    if spec['paper']!=previous['spec']['paper']:
+        raise InvalidInput('Keep the original paper when regenerating a selected block.')
+    if [b['id'] for b in spec['blocks']]!=[b['id'] for b in previous['spec']['blocks']]:
+        raise InvalidInput('Regenerating one block cannot reorder, add, or remove other blocks.')
+    for new,prior in zip(spec['blocks'],previous['spec']['blocks']):
+        if new['id']!=selected and new!=prior:
+            raise InvalidInput('Regenerating one block cannot change other content. Write a new notebook instead.')
+    block=next(b for b in spec['blocks'] if b['id']==selected)
+    start,end=old['layoutStart'],old['layoutEnd']
+    builder=Builder(store,profile,{**spec,'blocks':[block]},seed,cancel,progress,{selected:seed})
+    builder.y,builder.clock=start['y'],start['t']
+    generated,mapping,warnings=builder.build()
+    last_page=start['page']+len(generated)-1
+    if last_page>end['page'] or last_page==end['page'] and builder.y>end['y']+.1:
+        raise InvalidInput('The new block needs more space. Write a new notebook to reflow the page.')
+    pages=copy.deepcopy(previous['pages'])
+    removed=set(old['strokeIds'])
+    for page in pages:page['strokes']=[stroke for stroke in page['strokes'] if stroke['id'] not in removed]
+    duration=max(1,builder.clock-start['t'])
+    ratio=min(1,max(1,end['t']-start['t'])/duration)
+    replacement={**mapping[0],'pages':[],'layoutStart':start.copy(),'layoutEnd':end.copy()}
+    for local,page in enumerate(generated):
+        destination=pages[start['page']+local]
+        if page['strokes']:replacement['pages'].append(destination['id'])
+        for stroke in page['strokes']:
+            for point in stroke['points']:point['t']=start['t']+(point['t']-start['t'])*ratio
+        destination['strokes'].extend(page['strokes'])
+        destination['strokes'].sort(key=lambda stroke:stroke['points'][0]['t'])
+    blocks=[replacement if b['id']==selected else copy.deepcopy(b) for b in previous['blocks']]
+    seeds={**previous['generation']['blockSeeds'],selected:seed}
+    return pages,blocks,list(dict.fromkeys(previous['generation']['warnings']+warnings)),seeds
+
+
+class Jobs:
+    def __init__(self,store,model_lock):
+        self.store,self.model_lock=store,model_lock
+        self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='handwriting')
+        self.items={}
+        self.lock=threading.Lock()
+
+    def start(self,payload):
+        spec=page_spec(payload.get('spec'))
+        profile=self.store.get('profiles',payload.get('profileId'))
+        if not profile['references']:
+            raise InvalidInput('Add a reference image or digital sample before generating a page.')
+        seed=payload.get('seed',random.SystemRandom().randrange(2**31))
+        if isinstance(seed,bool) or not isinstance(seed,int) or not 0<=seed<2**32:
+            raise InvalidInput('The variation seed must be a 32-bit nonnegative integer.')
+        previous=self.store.get('notebooks',payload['notebookId']) if payload.get('notebookId') else None
+        block_seeds=previous['generation']['blockSeeds'].copy() if previous else {}
+        selected=payload.get('blockId')
+        if selected:
+            if not previous or selected not in block_seeds:
+                raise InvalidInput('Select a block from the saved notebook to regenerate.')
+            block_seeds[selected]=seed
+        elif previous:
+            raise InvalidInput('Specify a block to regenerate, or write a new notebook.')
+        with self.lock:
+            if sum(item['state'] in ('queued','running') for item in self.items.values())>=4:
+                raise InvalidInput('The local engine already has four queued pages. Wait or cancel one.')
+            key=str(uuid.uuid4())
+            self.items[key]={'id':key,'state':'queued','progress':0,'message':'Waiting for the local engine',
+                             'createdAt':time.time(),'cancel':threading.Event()}
+        self.executor.submit(self.run,key,profile,spec,seed,previous,block_seeds,selected)
+        return self.status(key)
+
+    def status(self,key):
+        with self.lock:
+            if key not in self.items:raise FileNotFoundError('This generation job could not be found.')
+            return {k:v for k,v in self.items[key].items() if k!='cancel'}
+
+    def cancel(self,key):
+        with self.lock:
+            if key not in self.items:raise FileNotFoundError('This generation job could not be found.')
+            if self.items[key]['state'] in ('queued','running'):self.items[key]['cancel'].set()
+        return self.status(key)
+
+    def update(self,key,**value):
+        with self.lock:self.items[key].update(value)
+
+    def run(self,key,profile,spec,seed,previous,block_seeds,selected=None):
+        started=time.monotonic()
+        event=self.items[key]['cancel']
+        try:
+            with self.model_lock:
+                if event.is_set():raise InterruptedError('Generation canceled.')
+                self.update(key,state='running',message='Starting the local pen')
+                def progress(index,message,fraction):
+                    self.update(key,progress=(index+fraction)/len(spec['blocks']),message=message)
+                if previous:
+                    if profile['id']!=previous['generation']['profileId']:
+                        raise InvalidInput('Use the original handwriting profile for block regeneration.')
+                    pages,mapping,warnings,seeds=regenerate_block(self.store,profile,previous,spec,selected,seed,event.is_set,
+                                                                lambda i,m,f:progress(0,m,f))
+                else:
+                    builder=Builder(self.store,profile,spec,seed,event.is_set,progress,block_seeds)
+                    pages,mapping,warnings=builder.build()
+                    seeds=builder.block_seeds
+                if event.is_set():raise InterruptedError('Generation canceled.')
+                now=int(time.time()*1000)
+                notebook={'id':previous['id'] if previous else str(uuid.uuid4()),'title':spec['title'],
+                          'kind':'notebook','folderId':None,'content':'','pages':pages,
+                          'createdAt':previous['createdAt'] if previous else now,'updatedAt':now,'openedAt':now,
+                          'revision':previous['revision']+1 if previous else 1,'starred':False,'trashedAt':None,'tags':[],
+                          'spec':spec,'blocks':mapping,
+                          'generation':{'seed':seed,'blockSeeds':seeds,'profileId':profile['id'],
+                                        'profileRevision':profile['revision'],'motionSource':profile['motionSource'],
+                                        'engine':'luhman-pytorch','warnings':warnings,'seconds':round(time.monotonic()-started,2)}}
+                if previous:self.store.write(self.store.root/'notebooks'/previous['id']/'revisions'/f'{previous["revision"]}.json',previous)
+                self.store.put('notebooks',notebook)
+                self.update(key,state='completed',progress=1,message='Notebook saved',notebookId=notebook['id'],warnings=warnings)
+        except InterruptedError as error:self.update(key,state='canceled',message=str(error))
+        except Exception as error:self.update(key,state='failed',message=str(error),error=type(error).__name__)
+        finally:
+            self.update(key,seconds=round(time.monotonic()-started,2))
+            with self.lock:
+                finished=[(k,v) for k,v in self.items.items() if v['state'] not in ('queued','running')]
+                for old,_ in sorted(finished,key=lambda item:item[1]['createdAt'])[:-40]:self.items.pop(old,None)
+
+
+def slate_document(notebook):
+    fields=('id','title','kind','folderId','content','pages','createdAt','updatedAt','openedAt','revision','starred','trashedAt','tags')
+    return {key:notebook[key] for key in fields}

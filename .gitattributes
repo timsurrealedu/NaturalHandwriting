@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+
+# Preserve the unmodified upstream source and copied license text.
+third_party/** -text -whitespace
+THIRD_PARTY_NOTICES.txt -whitespace

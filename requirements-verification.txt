@@ -1,0 +1,2 @@
+# One-time CPU comparison with the original TensorFlow model, Python 3.11.
+tensorflow-cpu==2.15.1

@@ -1,0 +1,201 @@
+"""Small, explicit trust boundary shared by the HTTP adapters and composer."""
+import math
+import re
+import json
+import uuid
+
+COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
+DEFAULT_PAPER = {'style': 'grid', 'color': '#fffefb', 'lineColor': '#dce3e8', 'spacing': 24}
+
+
+class InvalidInput(ValueError):
+    pass
+
+
+def identifier(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        raise InvalidInput('Invalid document or profile identifier.') from None
+
+
+def text(value, limit=10000):
+    if not isinstance(value, str) or len(value) > limit:
+        raise InvalidInput(f'Text must contain at most {limit:,} characters.')
+    return value
+
+
+def number(value, low, high, name='Value'):
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or not low <= value <= high:
+        raise InvalidInput(f'{name} must be a number between {low} and {high}.')
+    return value
+
+
+def paper(value=None):
+    result = {**DEFAULT_PAPER, **(value or {})}
+    if result['style'] not in ('blank', 'lined', 'grid', 'dot'):
+        raise InvalidInput('Choose blank, lined, grid, or dotted paper.')
+    for field in ('color', 'lineColor'):
+        if not isinstance(result[field], str) or not COLOR.fullmatch(result[field]):
+            raise InvalidInput('Paper colors must be six-digit hex colors.')
+    number(result['spacing'], 8, 100, 'Line spacing')
+    return {key: result[key] for key in DEFAULT_PAPER}
+
+
+def _validate_tree_node(node, depth=0, count=None):
+    if count is None:
+        count = [0]
+    if depth > 8:
+        raise InvalidInput('A tree can be at most 8 levels deep.')
+    if not isinstance(node, dict):
+        raise InvalidInput('Each tree node must be an object.')
+    count[0] += 1
+    if count[0] > 80:
+        raise InvalidInput('A tree can contain at most 80 nodes.')
+    label = text(node.get('label', ''), 120).strip()
+    if not label:
+        raise InvalidInput('Every tree node needs a label.')
+    raw_children = node.get('children') or []
+    if not isinstance(raw_children, list):
+        raise InvalidInput('Tree children must be a list.')
+    children = [_validate_tree_node(child, depth + 1, count) for child in raw_children]
+    return {'label': label, 'children': children}
+
+
+def page_spec(value, layout_required=True):
+    if not isinstance(value, dict):
+        raise InvalidInput('The page draft must be an object.')
+    blocks = value.get('blocks')
+    if not isinstance(blocks, list) or not 1 <= len(blocks) <= 200:
+        raise InvalidInput('A draft needs between 1 and 200 blocks.')
+    clean = []
+    for index,item in enumerate(blocks):
+        if not isinstance(item, dict):
+            raise InvalidInput('Each block must be an object.')
+        kind = item.get('kind')
+        semantic={key:value for key,value in item.items() if key not in ('id','tokens','height','width')}
+        block = {'id': identifier(item['id']) if item.get('id') else str(uuid.uuid5(uuid.NAMESPACE_URL,f'nh-block:{index}:{json.dumps(semantic,sort_keys=True)}')), 'kind': kind}
+        if kind in ('text', 'heading'):
+            block['text'] = text(item.get('text', ''))
+            if not block['text'].strip():
+                raise InvalidInput('Text blocks cannot be empty.')
+        elif kind == 'math':
+            block['latex'] = text(item.get('latex', ''), 2000)
+            if not block['latex'].strip():
+                raise InvalidInput('An equation cannot be empty.')
+            tokens = item.get('tokens', [])
+            if not layout_required and not tokens:
+                clean.append(block)
+                continue
+            if not isinstance(tokens, list) or not tokens or len(tokens) > 500:
+                raise InvalidInput('Render the formula preview before generating its strokes.')
+            block['tokens'] = []
+            for token in tokens:
+                if not isinstance(token, dict):
+                    raise InvalidInput('Invalid formula layout.')
+                block['tokens'].append({
+                    'text': text(token.get('text', ''), 20),
+                    **{k: number(token.get(k), 0, 5000, 'Formula layout') for k in ('x', 'y', 'width', 'height')},
+                    'rule': bool(token.get('rule', False)),
+                })
+            block['height'] = number(item.get('height', 40), 1, 5000, 'Formula height')
+            block['width'] = number(item.get('width', 200), 1, 5000, 'Formula width')
+            if any(t['x']+t['width']>block['width']+.1 or t['y']+t['height']>block['height']+.1 for t in block['tokens']):
+                raise InvalidInput('Formula marks must fit within the measured layout.')
+        elif kind == 'plot':
+            block['expression'] = text(item.get('expression', ''), 300)
+            block['xmin'] = number(item.get('xmin', -5), -10000, 10000, 'Minimum x')
+            block['xmax'] = number(item.get('xmax', 5), -10000, 10000, 'Maximum x')
+            if block['xmin'] >= block['xmax']:
+                raise InvalidInput('The graph maximum must be greater than its minimum.')
+            for key in ('ymin', 'ymax'):
+                if item.get(key) is not None:
+                    block[key] = number(item[key], -1e8, 1e8, 'Graph range')
+            if 'ymin' in block and 'ymax' in block and block['ymin'] >= block['ymax']:
+                raise InvalidInput('The graph y maximum must exceed its minimum.')
+            series = item.get('series', [])
+            if not isinstance(series, list) or len(series) > 500:
+                raise InvalidInput('A graph accepts at most 500 data points.')
+            block['series'] = [[number(p[0], -1e8, 1e8), number(p[1], -1e8, 1e8)] for p in series if isinstance(p, list) and len(p) == 2]
+            if len(block['series']) != len(series):
+                raise InvalidInput('Graph data points need x and y coordinates.')
+            block['mode'] = item.get('mode', 'line')
+            if not isinstance(item.get('labels',False),bool):raise InvalidInput('Graph labels must be enabled or disabled.')
+            block['labels']=item.get('labels',False)
+            if block['mode'] not in ('line', 'scatter'):
+                raise InvalidInput('Choose a line or scatter graph.')
+            if not block['expression'] and not block['series']:
+                raise InvalidInput('Provide a function or data points for the graph.')
+        elif kind == 'table':
+            raw_headers = item.get('headers') or []
+            if not isinstance(raw_headers, list) or len(raw_headers) > 12:
+                raise InvalidInput('A table supports up to 12 header columns.')
+            block['headers'] = [text(str(cell), 200).strip() for cell in raw_headers]
+            raw_rows = item.get('rows')
+            if not isinstance(raw_rows, list) or not 1 <= len(raw_rows) <= 40:
+                raise InvalidInput('A table needs between 1 and 40 rows.')
+            col_count = max(len(block['headers']), max((len(r) for r in raw_rows if isinstance(r, list)), default=0))
+            if not 1 <= col_count <= 12:
+                raise InvalidInput('A table needs between 1 and 12 columns.')
+            clean_rows = []
+            for row in raw_rows:
+                if not isinstance(row, list) or len(row) > 12:
+                    raise InvalidInput('Each table row must be a list of up to 12 cells.')
+                cells = [text(str(cell), 300).strip() for cell in row]
+                while len(cells) < col_count:
+                    cells.append('')
+                clean_rows.append(cells)
+            if block['headers']:
+                while len(block['headers']) < col_count:
+                    block['headers'].append('')
+            block['rows'] = clean_rows
+            borders = item.get('borders', 'open')
+            if borders not in ('open', 'full', 'horizontal', 'minimal'):
+                raise InvalidInput('Choose open, full, horizontal, or minimal table borders.')
+            block['borders'] = borders
+            if item.get('columnWidths') is not None:
+                cw = item['columnWidths']
+                if not isinstance(cw, list) or len(cw) != col_count:
+                    raise InvalidInput('Column widths must match the number of columns.')
+                block['columnWidths'] = [float(number(w, 0.05, 1000, 'Column width')) for w in cw]
+        elif kind == 'tree':
+            block['root'] = _validate_tree_node(item.get('root'))
+            orientation = item.get('orientation', 'top-down')
+            if orientation not in ('top-down', 'left-right'):
+                raise InvalidInput('Choose top-down or left-right tree orientation.')
+            block['orientation'] = orientation
+            node_shape = item.get('nodeShape', 'underline')
+            if node_shape not in ('none', 'underline', 'box', 'pill', 'circle'):
+                raise InvalidInput('Choose none, underline, box, pill, or circle for tree nodes.')
+            block['nodeShape'] = node_shape
+            edge_style = item.get('edgeStyle', 'curved')
+            if edge_style not in ('straight', 'curved', 'elbow'):
+                raise InvalidInput('Choose straight, curved, or elbow for tree edges.')
+            block['edgeStyle'] = edge_style
+        elif kind == 'diagram':
+            elements = item.get('elements', [])
+            if not isinstance(elements, list) or not 1 <= len(elements) <= 100:
+                raise InvalidInput('A diagram needs between 1 and 100 elements.')
+            block['elements'] = []
+            for element in elements:
+                if not isinstance(element, dict):
+                    raise InvalidInput('Each drawing element must be an object.')
+                shape = element.get('shape')
+                if shape not in ('line', 'arrow', 'curved_arrow', 'rectangle', 'rounded', 'circle', 'triangle', 'diamond', 'brace', 'label'):
+                    raise InvalidInput('Unsupported drawing shape.')
+                checked = {'shape': shape,
+                    'x': number(element.get('x', 0), 0, 600), 'y': number(element.get('y', 0), 0, 600),
+                    'width': number(element.get('width', 100), -600 if shape in ('line','arrow','curved_arrow') else 0, 600), 'height': number(element.get('height', 50), -600, 600),
+                    'label': text(element.get('label', ''), 110)}
+                if not 0<=checked['x']+checked['width']<=650 or not 0<=checked['y']+checked['height']<=650:
+                    raise InvalidInput('Drawing endpoints must fit within 650 × 650 coordinates.')
+                if shape in ('rectangle','rounded','circle','triangle','diamond','brace') and checked['height']<0:
+                    raise InvalidInput('Shape height must be nonnegative. Lines and arrows accept negative height.')
+                block['elements'].append(checked)
+        else:
+            raise InvalidInput('Choose text, heading, math, plot, table, tree, or diagram blocks.')
+        clean.append(block)
+    if len({block['id'] for block in clean})!=len(clean):
+        raise InvalidInput('Each content block needs a distinct identifier.')
+    return {'title': text(value.get('title', 'Untitled notebook'), 200).strip() or 'Untitled notebook',
+            'paper': paper(value.get('paper')), 'blocks': clean}

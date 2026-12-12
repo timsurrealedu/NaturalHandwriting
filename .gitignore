@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.venv/
+.cache/
+.local/
+__pycache__/
+*.pyc
+test-results/
+playwright-report/
+releases/
+data/
+*.pdf
