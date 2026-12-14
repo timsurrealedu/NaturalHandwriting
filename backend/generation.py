@@ -103,6 +103,16 @@ class Builder:
         points=[p for path in positions for p in path]
         if not points:raise EngineUnavailable('The handwriting engine returned an empty line. Try another reference crop.')
 
+        # Descender-aware baseline helper: exclude deepest g/j/p/q/y stroke(s) when fitting baseline
+        n_desc=sum(1 for c in content if c in 'gjpqy')
+        n_norm=sum(1 for c in content if c.isalnum() and c not in 'gjpqy')
+        def _baseline_strokes(items,key_fn):
+            if n_desc>0 and n_norm>0 and len(items)>=2:
+                ordered=sorted(items,key=key_fn)
+                drop_k=min(len(ordered)-1,max(1,round(len(ordered)*n_desc/(n_norm+n_desc))))
+                return ordered[:-drop_k]
+            return items
+
         # 1. Pass 1: Global Theil-Sen slope removal FIRST so high/low ends aren't dropped from anchors
         minx=min(p[0] for p in points); maxx=max(p[0] for p in points)
         span_x=maxx-minx
@@ -118,8 +128,12 @@ class Builder:
 
         stroke_meta=_meta(positions)
         non_tiny=[s for s in stroke_meta if s['h']>=0.28*core_h] or stroke_meta
-        if len(non_tiny)>=3 and span_x>4.0:
-            nt_sorted=sorted(non_tiny,key=lambda s:s['xmid'])
+        is_short_word=(' ' not in content and len(content)<=5)
+        is_single_word=(' ' not in content)
+        slope_strokes=_baseline_strokes(non_tiny,lambda s:s['maxy'])
+        min_slope_strokes=4 if is_single_word else 3
+        if not is_short_word and len(slope_strokes)>=min_slope_strokes and span_x>4.0:
+            nt_sorted=sorted(slope_strokes,key=lambda s:s['xmid'])
             slopes=[]
             for i in range(len(nt_sorted)):
                 a=nt_sorted[i]
@@ -129,7 +143,8 @@ class Builder:
                     if dx_pair>2.0:
                         slopes.append((b['maxy']-a['maxy'])/dx_pair)
             if slopes:
-                g_slope=max(-0.50,min(0.50,statistics.median(slopes)))
+                max_g=0.18 if is_single_word else 0.50
+                g_slope=max(-max_g,min(max_g,statistics.median(slopes)))
                 positions=[[(px,py-0.95*g_slope*(px-minx)) for px,py in st] for st in positions]
 
         # 2. Pass 2: Local Gaussian baseline ribbon on already-detrended strokes
@@ -139,9 +154,10 @@ class Builder:
         core_h=max(1.0,ys_det[int(.85*(len(ys_det)-1))]-ys_det[int(.15*(len(ys_det)-1))])
         stroke_meta=_meta(positions)
         non_tiny=[s for s in stroke_meta if s['h']>=0.28*core_h] or stroke_meta
-        med_bottom=statistics.median(s['maxy'] for s in non_tiny)
-        anchors=[s for s in non_tiny if abs(s['maxy']-med_bottom)<=0.30*core_h]
-        if len(anchors)<2:anchors=non_tiny
+        base_cands=_baseline_strokes(non_tiny,lambda s:s['maxy'])
+        med_bottom=statistics.median(s['maxy'] for s in base_cands)
+        anchors=[s for s in base_cands if abs(s['maxy']-med_bottom)<=0.30*core_h]
+        if len(anchors)<2:anchors=base_cands
 
         if len(anchors)>=3 and span_x>4.0:
             sigma_x=max(3.5,min(10.0,core_h*1.6))
@@ -187,18 +203,24 @@ class Builder:
         ys_all=sorted(p[1] for p in points)
         core_post=max(1.0,ys_all[int(.85*(len(ys_all)-1))]-ys_all[int(.15*(len(ys_all)-1))])
         post_non_tiny=[st for st in positions if (max(p[1] for p in st)-min(p[1] for p in st))>=0.28*core_post] or positions
-        post_med_bot=statistics.median(max(p[1] for p in st) for st in post_non_tiny)
-        post_anchors=[max(p[1] for p in st) for st in post_non_tiny if abs(max(p[1] for p in st)-post_med_bot)<=0.30*core_post]
+        post_base_cands=_baseline_strokes(post_non_tiny,lambda st:max(p[1] for p in st))
+        post_med_bot=statistics.median(max(p[1] for p in st) for st in post_base_cands)
+        post_anchors=[max(p[1] for p in st) for st in post_base_cands if abs(max(p[1] for p in st)-post_med_bot)<=0.30*core_post]
         true_baseline=statistics.median(post_anchors) if post_anchors else post_med_bot
-        body_h=max(1.0,true_baseline-ys_all[int(.12*(len(ys_all)-1))])
 
         unit_h=getattr(self.personal_pen,'unit_height',None) if self.personal_pen is not None else None
         if unit_h:
+            has_asc=any(c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789bdfhklt' for c in content)
+            stroke_tops=sorted(min(p[1] for p in st) for st in post_non_tiny)
+            top_ref=stroke_tops[int(0.15*(len(stroke_tops)-1))] if has_asc else statistics.median(stroke_tops)
+            body_h=max(1.0,true_baseline-top_ref)
             s_fixed=(height*0.68)/(unit_h*0.56)
-            s_meas=(height*0.60)/body_h
-            scale_y=0.50*s_meas+0.50*s_fixed
-            scale_y=max(0.85*s_fixed,min(1.15*s_fixed,scale_y))
+            target_body_px=height*(0.64 if has_asc else 0.39)
+            s_meas=target_body_px/body_h
+            scale_y=0.25*s_meas+0.75*s_fixed
+            scale_y=max(0.92*s_fixed,min(1.08*s_fixed,scale_y))
         else:
+            body_h=max(1.0,true_baseline-ys_all[int(.12*(len(ys_all)-1))])
             scale_y=(height*0.58)/body_h
             scale_y=min(height*1.35/raw_h,max(height*0.50/raw_h,scale_y))
 
@@ -220,13 +242,17 @@ class Builder:
             positions=[[(px,(true_baseline+(py-true_baseline)*ratio) if py>true_baseline else py) for px,py in st] for st in positions]
 
         raw_w=max(maxx-minx,.01)
-        scale_x=scale_y*1.16
-        min_adv=len(content)*height*0.36
+        scale_x=scale_y*1.12
+        eff_chars=sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in content)
+        min_adv=eff_chars*height*0.36
         if raw_w*scale_x<min_adv and raw_w>0.5:
-            scale_x=min(scale_y*1.48,min_adv/raw_w)
+            scale_x=min(scale_y*1.30,min_adv/raw_w)
 
         scaled_paths=[[((px-minx)*scale_x,(py-miny)*scale_y) for px,py in path] for path in positions]
-        baseline_y=(true_baseline-miny)*scale_y
+        if content.strip()=='-':
+            baseline_y=(maxy-miny)*scale_y*0.5+height*0.30
+        else:
+            baseline_y=(true_baseline-miny)*scale_y
         return scaled_paths,raw_w*scale_x,baseline_y
 
     def neural(self,content,height):
@@ -238,10 +264,12 @@ class Builder:
         if personal:
             paths=personal
         elif char in CHARS and not char.isspace():
-            paths,advance=self.neural(char,height)
+            paths,advance,ink_bl=self._neural_aligned(char,height)
             factor=min(1,width/max(advance,.01))
             paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined',subtle=True)
-            for path in paths:self.emit(path,x,y,factor,1,variation=False)
+            target_bl=y+height*0.78
+            draw_y=max(y-height*0.10,min(y+height*0.90,target_bl-ink_bl*factor))
+            for path in paths:self.emit(path,x,draw_y,factor,1,variation=False)
             return
         else:
             paths=marks.symbol_paths(char)
@@ -263,7 +291,25 @@ class Builder:
         if not unsupported:
             allow_tilt=self.spec['paper']['style']!='lined'
             variation=self.style.get('variation',.65)
-            # Balanced 16-24 char phrase windowing keeps Luhman cross-attention sharp and prevents fused letters
+            models_dir=self.store.root/'models'
+            if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
+                self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
+            # Word-by-word synthesis for personal Luhman pen gives consistent x-height and even human word spacing
+            if ' ' in content and self.personal_pen is not None and getattr(self.personal_pen,'is_luhman',False):
+                words=[w for w in content.split(' ') if w]
+                if len(words)>1:
+                    cx=x
+                    rem=max_width
+                    target_bl=baseline_y if baseline_y is not None else (y+size*.74)
+                    for word in words:
+                        word_bl=target_bl+(self.rng.uniform(-0.55,0.55)*variation if allow_tilt else 0.0)
+                        used_w=self.write_run(word,cx,y,size,rem,baseline_y=word_bl,row_spacing=row_spacing)
+                        gap=size*(.50+self.rng.uniform(-.04,.04)*variation)
+                        cx+=used_w+gap
+                        rem=max(8,max_width-(cx-x))
+                        if rem<=12:break
+                    return cx-x
+            # Balanced 16-24 char phrase windowing for base NeuralPen fallback
             if len(content)>26 and ' ' in content:
                 target_len=max(16,min(24,math.ceil(len(content)/max(2,round(len(content)/20)))))
                 words=content.split(' ')

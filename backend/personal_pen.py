@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 
+from . import ocr_verifier
 from .neural import CHARS, EngineUnavailable, InvalidText, build_writer
 
 
@@ -44,6 +45,7 @@ class PersonalStrokePen:
             self.unit_height = float(state.get('unit_height', 9.9))
             self.steps_per_char = float(state.get('steps_per_char', 16.5))
             self.baseline_frac = float(state.get('baseline_frac', 0.727))
+            self.stats = {'total': 0, 'r1_pass': 0, 'r2_pass': 0, 'r3_split_pass': 0, 'r4_pass': 0, 'fallback': []}
             return
 
         self.is_luhman = False
@@ -75,60 +77,507 @@ class PersonalStrokePen:
         self.model = model.eval()
         self.t_steps = t_steps
 
-    def _write_luhman(self, text, seed, cancel=None, progress=None, style_index=None):
+    @staticmethod
+    def _decode_polylines(rows):
+        import statistics
+        positions = []
+        x, y = 0.0, 0.0
+        current = []
+        for dx, dy, lift in rows:
+            x, y = x + float(dx), y - float(dy)
+            if lift > 0.5:
+                if len(current) > 1:
+                    positions.append(current)
+                current = [(x, y)]
+            else:
+                current.append((x, y))
+        if len(current) > 1:
+            positions.append(current)
+        if not positions:
+            return [], (0.0, 0.0), 0.0, 0.0, 0.0, (0.0, 0.0)
+        pts = [p for st in positions for p in st]
+        ys = sorted(p[1] for p in pts)
+        core_h = max(0.5, ys[int(0.85 * (len(ys) - 1))] - ys[int(0.15 * (len(ys) - 1))])
+        non_tiny = [st for st in positions if (max(p[1] for p in st) - min(p[1] for p in st)) >= 0.28 * core_h] or positions
+        baseline = statistics.median(max(p[1] for p in st) for st in non_tiny)
+        minx = min(p[0] for p in pts)
+        maxx = max(p[0] for p in pts)
+        start_pt = positions[0][0]
+        end_pt = positions[-1][-1]
+        return positions, start_pt, minx, maxx, baseline, end_pt
+
+    @staticmethod
+    def _strip_leading_dot_rows(rows):
+        import numpy as np
+        if len(rows) < 3:
+            return rows
+        pts = []
+        x, y = 0.0, 0.0
+        strokes = []
+        cur_indices = []
+        for idx, (dx, dy, lift) in enumerate(rows):
+            x, y = x + float(dx), y - float(dy)
+            if lift > 0.5:
+                if cur_indices:
+                    strokes.append((cur_indices, pts[:]))
+                cur_indices = [idx]
+                pts = [(x, y)]
+            else:
+                cur_indices.append(idx)
+                pts.append((x, y))
+        if cur_indices:
+            strokes.append((cur_indices, pts[:]))
+        if len(strokes) >= 2 and len(strokes[0][1]) <= 3:
+            pts0 = strokes[0][1]
+            pts1 = strokes[1][1]
+            xs0 = [p[0] for p in pts0]
+            ys0 = [p[1] for p in pts0]
+            xs1 = [p[0] for p in pts1]
+            if (max(xs0) - min(xs0)) < 1.0 and (max(ys0) - min(ys0)) < 1.0 and (min(xs1) - max(xs0)) > 3.5:
+                drop_n = len(strokes[0][0])
+                trimmed = np.array(rows[drop_n:], dtype=np.float32, copy=True)
+                trimmed[0, 2] = 1.0
+                return trimmed
+        return rows
+
+    @classmethod
+    def _stitch_subwords(cls, left_rows, right_rows, gap: float = 0.55):
+        import statistics
+        import numpy as np
+        right_clean = cls._strip_leading_dot_rows(right_rows)
+        l_pos, _, _, lx_max, l_base, (lx_end, ly_end) = cls._decode_polylines(left_rows)
+        r_pos, _, _, _, _, _ = cls._decode_polylines(right_clean)
+        right_adj = np.array(right_clean, dtype=np.float32, copy=True)
+        if l_pos and r_pos:
+            l_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in l_pos]
+            r_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in r_pos]
+            l_h = statistics.median([h for h in l_hs if h > 0.4] or l_hs)
+            r_h = statistics.median([h for h in r_hs if h > 0.4] or r_hs)
+            if l_h > 0.5 and r_h > 0.5:
+                ratio = r_h / l_h
+                if ratio < 0.82 or ratio > 1.22:
+                    sc = max(0.80, min(1.25, l_h / r_h))
+                    right_adj[:, :2] *= sc
+        _, (rx0, ry0), rx_min, _, r_base, _ = cls._decode_polylines(right_adj)
+        dx0 = (lx_max + gap) - rx_min - lx_end + rx0
+        dy0 = ly_end - ry0 - (l_base - r_base)
+        right_adj[0, 0] = dx0
+        right_adj[0, 1] = dy0
+        right_adj[0, 2] = 1.0
+        return np.concatenate([left_rows, right_adj], axis=0)
+
+    @staticmethod
+    def _split_point(text: str) -> tuple[str, str]:
+        if '.' in text:
+            dot_idx = text.index('.')
+            if 1 <= dot_idx <= len(text) - 2:
+                return text[:dot_idx], text[dot_idx:]
+        if len(text) == 3:
+            return text[:2], text[2:]
+        mid = len(text) // 2
+        return text[:mid], text[mid:]
+
+    def _sample_batch(self, text, seeds, cfg_scale=None, steps_mult=1.0, cancel=None, progress=None, style_index=None):
+        import numpy as np
         torch = self.torch
+        tokens = [CHARS.index(char) + 2 for char in text] + [1, 1]
+        if len(text) == 1:
+            length = 16 if steps_mult <= 1.0 else 24
+        else:
+            length = max(32, int(round(len(text) * self.steps_per_char * steps_mult)))
+            length = ((length + 7) // 8) * 8
+        B = len(seeds)
+        gens = [torch.Generator(device=self.device).manual_seed(int(s)) for s in seeds]
+        val = torch.cat([torch.randn((1, length, 2), generator=g, device=self.device) for g in gens], dim=0)
+        beta = 0.02 + torch.exp(torch.linspace(math.log(1e-5), math.log(0.4), 60, device=self.device))
+        alpha = torch.cumprod(1 - beta, 0)
+        idx = 0 if not self.styles else ((style_index if style_index is not None else int(seeds[0])) % len(self.styles))
+        st_cond = self.styles[idx].to(self.device).expand(B, -1, -1)
+        tok_cond = torch.tensor([tokens] * B, dtype=torch.long, device=self.device)
+        cfg = self.cfg_scale if cfg_scale is None else float(cfg_scale)
+        if cfg > 1.0:
+            tok_uncond = torch.tensor([[1, 1] + [0] * (len(tokens) - 2)] * B, dtype=torch.long, device=self.device)
+            st_uncond = torch.zeros_like(st_cond)
+
+        with torch.inference_mode():
+            last_att = None
+            for step_i in range(59, -1, -1):
+                if cancel and cancel():
+                    raise InterruptedError('Generation canceled.')
+                sigma = alpha[step_i].sqrt().reshape(1, 1, 1)
+                if cfg > 1.0:
+                    noise_both, lifts_both, att_both = self.model(
+                        torch.cat([val, val], dim=0),
+                        torch.cat([tok_cond, tok_uncond], dim=0),
+                        sigma.expand(2 * B, 1, 1),
+                        torch.cat([st_cond, st_uncond], dim=0),
+                    )
+                    eps_c, eps_u = noise_both[:B], noise_both[B:]
+                    noise = eps_u + cfg * (eps_c - eps_u)
+                    lifts = lifts_both[:B]
+                    last_att = att_both[:B]
+                else:
+                    noise, lifts, last_att = self.model(val, tok_cond, sigma.expand(B, 1, 1), st_cond)
+                next_alpha = alpha[step_i - 1] if step_i > 1 else 1.0
+                val = (val - (1 - alpha[step_i]).sqrt() * noise) / (1 - beta[step_i]).sqrt()
+                step_noise = torch.cat([torch.randn((1, length, 2), generator=g, device=self.device) for g in gens], dim=0)
+                val = val + step_noise * torch.sqrt(torch.as_tensor(1 - next_alpha, device=self.device))
+                if progress:
+                    progress((60 - step_i) / 60)
+            results = torch.cat([val, lifts], -1).cpu().numpy()
+            if not torch.isfinite(val).all():
+                raise EngineUnavailable('The personal stroke checkpoint returned invalid strokes. Try regenerating this block.')
+
+            out = []
+            for b in range(B):
+                res = results[b]
+                att = last_att[b, :, :, :len(text)].mean(dim=0)
+                col_max = att.max(dim=0).values
+                min_peak = float(col_max.min())
+                col_sum = att.sum(dim=0)
+                pos = torch.arange(att.shape[0], device=att.device, dtype=torch.float32)[:, None]
+                com = (att * pos).sum(dim=0) / (col_sum + 1e-6)
+                mono = float(((com[1:] - com[:-1]) > -0.25).float().mean()) if len(text) > 1 else 1.0
+                max_share = float((col_sum / (col_sum.mean() + 1e-6)).max())
+                act_ppc = float((np.hypot(res[:, 0], res[:, 1]) > 0.08).sum()) / max(1, len(text))
+                score = 2.2 * min_peak + 1.5 * mono - 0.14 * abs(act_ppc - 12.0) - 0.45 * max(0.0, max_share - 2.2)
+                passed_fast = (min_peak >= 0.34 and mono >= 0.99 and 9.0 <= act_ppc <= 15.5 and max_share <= 2.2)
+                out.append((res, score, passed_fast))
+            return out
+
+    def _write_luhman(self, text, seed, cancel=None, progress=None, style_index=None, _depth=0):
+        import statistics
         if any(char not in CHARS for char in text):
             raise InvalidText('This text contains symbols outside the handwriting checkpoint. Put mathematical notation in an equation block.')
         if not 1 <= len(text) <= 110:
             raise InvalidText('Each handwriting run must contain between 1 and 110 characters.')
-        tokens = [CHARS.index(char) + 2 for char in text] + [1, 1]
-        length = max(32, int(round(len(text) * self.steps_per_char)))
-        length = ((length + 7) // 8) * 8
-        gen = torch.Generator(device=self.device).manual_seed(seed)
-        rand = lambda: torch.randn((1, length, 2), generator=gen, device=self.device)
-        beta = 0.02 + torch.exp(torch.linspace(math.log(1e-5), math.log(0.4), 60, device=self.device))
-        alpha = torch.cumprod(1 - beta, 0)
-        idx = 0 if not self.styles else (style_index % len(self.styles) if style_index is not None else seed % len(self.styles))
-        st_cond = self.styles[idx].to(self.device)
-        tok_cond = torch.tensor([tokens], dtype=torch.long, device=self.device)
-        cfg = self.cfg_scale
-        if cfg > 1.0:
-            tok_uncond = torch.tensor([[1, 1] + [0] * (len(tokens) - 2)], dtype=torch.long, device=self.device)
-            st_uncond = torch.zeros_like(st_cond)
-
-        self.model.to(self.device)
+        if _depth == 0:
+            self.stats['total'] += 1
+            self.model.to(self.device)
         try:
-            with torch.inference_mode():
-                value = rand()
-                for step_i in range(59, -1, -1):
-                    if cancel and cancel():
-                        raise InterruptedError('Generation canceled.')
-                    sigma = alpha[step_i].sqrt().reshape(1, 1, 1)
-                    if cfg > 1.0:
-                        noise_both, lifts_both, _ = self.model(
-                            torch.cat([value, value], dim=0),
-                            torch.cat([tok_cond, tok_uncond], dim=0),
-                            sigma.expand(2, 1, 1),
-                            torch.cat([st_cond, st_uncond], dim=0),
+            if text == '-':
+                import numpy as np
+                dash_seeds = [seed, seed + 1009, seed + 2017, seed + 3037, seed + 4051, seed + 5077, seed + 6089, seed + 7103]
+                cands_dash = self._sample_batch('-', dash_seeds, cfg_scale=2.2, steps_mult=1.0, cancel=cancel, progress=progress, style_index=style_index)
+                best_dash, best_dash_pos, best_dash_sc = cands_dash[0][0], None, -1e9
+                for rows, _, _ in cands_dash:
+                    cleaned = self._strip_leading_dot_rows(rows)
+                    pos, _, minx, maxx, _, _ = self._decode_polylines(cleaned)
+                    if not pos:
+                        continue
+                    pts = [p for st in pos for p in st]
+                    raw_w = maxx - minx
+                    raw_h = max(0.05, max(p[1] for p in pts) - min(p[1] for p in pts))
+                    aspect = raw_w / raw_h
+                    is_clean = (len(pos) == 1 and aspect >= 2.2 and 1.2 <= raw_w <= 6.5)
+                    sc = (100.0 if is_clean else 0.0) + aspect - 2.0 * abs(len(pos) - 1) - (0.0 if 1.2 <= raw_w <= 6.5 else 3.0)
+                    if sc > best_dash_sc:
+                        best_dash, best_dash_pos, best_dash_sc = cleaned, pos, sc
+                if best_dash_pos and len(best_dash_pos) > 1:
+                    horiz = max(
+                        best_dash_pos,
+                        key=lambda st: (max(p[0] for p in st) - min(p[0] for p in st)) / (max(p[1] for p in st) - min(p[1] for p in st) + 0.1),
+                    )
+                    re_rows = []
+                    px, py = 0.0, 0.0
+                    for idx_p, (nx, ny) in enumerate(horiz):
+                        re_rows.append([nx - px, -(ny - py), 1.0 if idx_p == 0 else 0.0])
+                        px, py = nx, ny
+                    return np.array(re_rows, dtype=np.float32)
+                return best_dash
+
+            use_ocr = ocr_verifier.is_available() and not (len(text) == 1 and not text.isalnum())
+            if not use_ocr:
+                cands = self._sample_batch(text, [seed, seed + 1009, seed + 2017], cancel=cancel, progress=progress, style_index=style_index)
+                return max(cands, key=lambda c: c[1])[0]
+
+            verifier = ocr_verifier.get_verifier()
+            base_idx = 0 if not self.styles else ((style_index if style_index is not None else seed) % len(self.styles))
+
+            def _rank(attn_score, ver):
+                return (
+                    (10.0 if ver['passed'] else 0.0)
+                    + (2.0 if ver['exact_case'] else 0.0)
+                    + 2.5 * ver['mean_conf']
+                    + 3.0 * ver['edit_sim']
+                    + 0.35 * attn_score
+                )
+
+            if len(text) == 1:
+                best_rows, best_ver, best_rank = None, None, -1e9
+                single_cfgs = [
+                    (0, 2.1, 1.0, 0),
+                    (1, 2.2, 1.0, 8111),
+                    (2, 2.3, 1.5, 16273),
+                    (3, 2.35, 1.0, 24391),
+                    (4, 2.4, 1.5, 32507),
+                    (5, 2.45, 1.0, 40627),
+                    (6, 1.9, 1.0, 48751),
+                    (7, 2.0, 1.0, 56873),
+                ]
+                for step_k, (offset, s_cfg, s_mult, s_base) in enumerate(single_cfgs):
+                    s_idx = (base_idx + offset) % max(1, len(self.styles))
+                    s_seeds = [seed + s_base + j * 1009 for j in range(8)]
+                    cands_s = self._sample_batch(text, s_seeds, cfg_scale=s_cfg, steps_mult=s_mult, cancel=cancel, progress=progress, style_index=s_idx)
+                    vers_s = verifier.verify_batch([c[0] for c in cands_s], text)
+                    passing_s = []
+                    for (rows, attn_sc, _), ver in zip(cands_s, vers_s):
+                        rk = _rank(attn_sc, ver)
+                        if rk > best_rank:
+                            best_rows, best_ver, best_rank = rows, ver, rk
+                        if ver['passed']:
+                            passing_s.append((rk, rows))
+                    if passing_s:
+                        if _depth == 0:
+                            self.stats['r1_pass' if step_k == 0 else 'r2_pass'] += 1
+                        return max(passing_s, key=lambda t: t[0])[1]
+                if text == '1' and best_ver is not None and best_ver['pred'] in ('11', 'll', 'II'):
+                    import numpy as np
+                    cleaned_1 = self._strip_leading_dot_rows(best_rows)
+                    pos1, _, _, _, _, _ = self._decode_polylines(cleaned_1)
+                    if len(pos1) == 2:
+                        vert = max(
+                            pos1,
+                            key=lambda st: (max(p[1] for p in st) - min(p[1] for p in st)) / (max(p[0] for p in st) - min(p[0] for p in st) + 0.1),
                         )
-                        eps_c, eps_u = noise_both[:1], noise_both[1:]
-                        noise = eps_u + cfg * (eps_c - eps_u)
-                        lifts = lifts_both[:1]
+                        re_rows = []
+                        px, py = 0.0, 0.0
+                        for idx_p, (nx, ny) in enumerate(vert):
+                            re_rows.append([nx - px, -(ny - py), 1.0 if idx_p == 0 else 0.0])
+                            px, py = nx, ny
+                        return np.array(re_rows, dtype=np.float32)
+                if _depth == 0:
+                    self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
+                return best_rows
+
+            # Round 1: B=4 parallel candidates
+            cands1 = self._sample_batch(
+                text, [seed, seed + 1009, seed + 2017, seed + 3037],
+                cfg_scale=self.cfg_scale, steps_mult=1.0, cancel=cancel, progress=progress, style_index=base_idx,
+            )
+            vers1 = verifier.verify_batch([c[0] for c in cands1], text)
+            best_rows, best_ver, best_rank = cands1[0][0], vers1[0], _rank(cands1[0][1], vers1[0])
+            passing1 = []
+            for (rows, attn_sc, _), ver in zip(cands1, vers1):
+                rk = _rank(attn_sc, ver)
+                if rk > best_rank:
+                    best_rows, best_ver, best_rank = rows, ver, rk
+                if ver['passed']:
+                    passing1.append((rk, rows))
+            if passing1:
+                if _depth == 0:
+                    self.stats['r1_pass'] += 1
+                return max(passing1, key=lambda t: t[0])[1]
+
+            # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
+            pred_lens = [len(v['pred']) for v in vers1 if v['pred']]
+            med_len = statistics.median(pred_lens) if pred_lens else len(text)
+            if med_len < len(text):
+                steps_mult = 1.12
+            elif med_len > len(text):
+                steps_mult = 0.90
+            else:
+                steps_mult = 1.04
+            alt_style = (base_idx + 1) % max(1, len(self.styles))
+            cands2 = self._sample_batch(
+                text, [seed + 4051, seed + 5077, seed + 6089, seed + 7103],
+                cfg_scale=min(2.4, self.cfg_scale + 0.35), steps_mult=steps_mult, cancel=cancel, progress=progress, style_index=alt_style,
+            )
+            vers2 = verifier.verify_batch([c[0] for c in cands2], text)
+            passing2 = []
+            for (rows, attn_sc, _), ver in zip(cands2, vers2):
+                rk = _rank(attn_sc, ver)
+                if rk > best_rank:
+                    best_rows, best_ver, best_rank = rows, ver, rk
+                if ver['passed']:
+                    passing2.append((rk, rows))
+            if passing2:
+                if _depth == 0:
+                    self.stats['r2_pass'] += 1
+                return max(passing2, key=lambda t: t[0])[1]
+
+            # Round 2b: Style sweep over additional style anchors before splitting
+            sweep_cfgs = [(2, 2.15, 1.0, 8111)] if _depth > 0 else [
+                (2, 2.15, 1.0, 8111),
+                (3, 2.30, 1.10, 12197),
+                (4, 2.35, 0.94, 16273),
+                (5, 2.45, 1.05, 20353),
+            ]
+            for offset, sw_cfg, sw_mult, s_base in sweep_cfgs:
+                sw_style = (base_idx + offset) % max(1, len(self.styles))
+                cands_sw = self._sample_batch(
+                    text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017, seed + s_base + 3037],
+                    cfg_scale=sw_cfg, steps_mult=sw_mult, cancel=cancel, progress=progress, style_index=sw_style,
+                )
+                vers_sw = verifier.verify_batch([c[0] for c in cands_sw], text)
+                passing_sw = []
+                for (rows, attn_sc, _), ver in zip(cands_sw, vers_sw):
+                    rk = _rank(attn_sc, ver)
+                    if rk > best_rank:
+                        best_rows, best_ver, best_rank = rows, ver, rk
+                    if ver['passed']:
+                        passing_sw.append((rk, rows))
+                if passing_sw:
+                    if _depth == 0:
+                        self.stats['r2_pass'] += 1
+                    return max(passing_sw, key=lambda t: t[0])[1]
+
+            # Round 3: Smarter neural subword splitting for words >= 3 chars without spaces
+            if len(text) >= 3 and ' ' not in text and _depth < 2:
+                split_candidates = []
+                if '.' in text and 1 <= text.index('.') <= len(text) - 2:
+                    dot_idx = text.index('.')
+                    split_candidates.append((text[:dot_idx], text[dot_idx:], 0.35))
+                    if len(text) >= dot_idx + 3:
+                        split_candidates.append((text[:dot_idx + 2], text[dot_idx + 2:], 0.45))
+                    if len(text) >= 4:
+                        split_candidates.append((text[:-1], text[-1:], 0.45))
+                    if text.startswith('-'):
+                        split_candidates.append(('-', text[1:], 0.30))
+                elif len(text) == 3:
+                    split_candidates.append((text[:2], text[2:], 0.55))
+                    split_candidates.append((text[:1], text[1:], 0.55))
+                else:
+                    mid = len(text) // 2
+                    split_candidates.append((text[:mid], text[mid:], 0.55))
+                    if len(text) >= 6:
+                        split_candidates.append((text[:mid - 1], text[mid - 1:], 0.55))
+                    if text.isupper() and len(text) == 4:
+                        split_candidates.append((text[:3], text[3:], 0.50))
+
+                for sp_i, (l_txt, r_txt, gap_sp) in enumerate(split_candidates):
+                    l_rows = self._write_luhman(l_txt, seed + 24509 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r_rows = self._write_luhman(r_txt, seed + 25523 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    joined = self._stitch_subwords(l_rows, r_rows, gap=gap_sp)
+                    j_ver = verifier.verify_batch([joined], text)[0]
+                    if j_ver['passed']:
+                        if _depth == 0:
+                            self.stats['r3_split_pass'] += 1
+                        return joined
+                    if j_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                        best_rows, best_ver = joined, j_ver
+
+                if len(text) >= 8:
+                    i1, i2 = len(text) // 3, (2 * len(text)) // 3
+                    parts = (text[:i1], text[i1:i2], text[i2:])
+                    r1 = self._write_luhman(parts[0], seed + 30103, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r2 = self._write_luhman(parts[1], seed + 31121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r3 = self._write_luhman(parts[2], seed + 32141, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    joined3 = self._stitch_subwords(self._stitch_subwords(r1, r2, gap=0.55), r3, gap=0.55)
+                    j3_ver = verifier.verify_batch([joined3], text)[0]
+                    if j3_ver['passed']:
+                        if _depth == 0:
+                            self.stats['r3_split_pass'] += 1
+                        return joined3
+                    if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                        best_rows, best_ver = joined3, j3_ver
+                if len(text) >= 9 and _depth == 0:
+                    cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
+                    chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
+                    acc4 = self._write_luhman(chunks4[0], seed + 36107, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    for ck_i, ck in enumerate(chunks4[1:], start=1):
+                        nxt4 = self._write_luhman(ck, seed + 36107 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55)
+                    j4_ver = verifier.verify_batch([acc4], text)[0]
+                    if j4_ver['passed']:
+                        self.stats['r3_split_pass'] += 1
+                        return acc4
+                    if j4_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                        best_rows, best_ver = acc4, j4_ver
+                    if best_ver['pred'] == text[:-1] and len(text) >= 6:
+                        tail_rows = self._write_luhman(text[-1], seed + 44111, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42)
+                        jt_ver = verifier.verify_batch([joined_tail], text)[0]
+                        if jt_ver['passed']:
+                            self.stats['r3_split_pass'] += 1
+                            return joined_tail
+                        if jt_ver['edit_sim'] >= best_ver['edit_sim'] + 0.05:
+                            best_rows, best_ver = joined_tail, jt_ver
                     else:
-                        noise, lifts, _ = self.model(value, tok_cond, sigma, st_cond)
-                    next_alpha = alpha[step_i - 1] if step_i > 1 else 1.0
-                    value = (value - (1 - alpha[step_i]).sqrt() * noise) / (1 - beta[step_i]).sqrt()
-                    value = value + rand() * torch.sqrt(torch.as_tensor(1 - next_alpha, device=self.device))
-                    if progress:
-                        progress((60 - step_i) / 60)
-                result = torch.cat([value, lifts], -1)[0].cpu().numpy()
-                if not torch.isfinite(value).all():
-                    raise EngineUnavailable('The personal stroke checkpoint returned invalid strokes. Try regenerating this block.')
-                return result
+                        acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        for ck_i, ck in enumerate(chunks4[1:], start=1):
+                            nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55)
+                        j4b_ver = verifier.verify_batch([acc4_b], text)[0]
+                        if j4b_ver['passed']:
+                            self.stats['r3_split_pass'] += 1
+                            return acc4_b
+                        if j4b_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                            best_rows, best_ver = acc4_b, j4b_ver
+                elif len(text) == 3 and _depth == 0:
+                    r1 = self._write_luhman(text[0], seed + 33149, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r2 = self._write_luhman(text[1], seed + 34157, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r3 = self._write_luhman(text[2], seed + 35171, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    joined3 = self._stitch_subwords(self._stitch_subwords(r1, r2, gap=0.50), r3, gap=0.50)
+                    j3_ver = verifier.verify_batch([joined3], text)[0]
+                    if j3_ver['passed']:
+                        self.stats['r3_split_pass'] += 1
+                        return joined3
+                    if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                        best_rows, best_ver = joined3, j3_ver
+                if len(text) >= 9 and _depth == 0:
+                    cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
+                    chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
+                    acc4 = self._write_luhman(chunks4[0], seed + 36107, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    for ck_i, ck in enumerate(chunks4[1:], start=1):
+                        nxt4 = self._write_luhman(ck, seed + 36107 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55)
+                    j4_ver = verifier.verify_batch([acc4], text)[0]
+                    if j4_ver['passed']:
+                        self.stats['r3_split_pass'] += 1
+                        return acc4
+                    if j4_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                        best_rows, best_ver = acc4, j4_ver
+                    if best_ver['pred'] == text[:-1] and len(text) >= 6:
+                        tail_rows = self._write_luhman(text[-1], seed + 44111, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42)
+                        jt_ver = verifier.verify_batch([joined_tail], text)[0]
+                        if jt_ver['passed']:
+                            self.stats['r3_split_pass'] += 1
+                            return joined_tail
+                        if jt_ver['edit_sim'] >= best_ver['edit_sim'] + 0.05:
+                            best_rows, best_ver = joined_tail, jt_ver
+                    else:
+                        acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        for ck_i, ck in enumerate(chunks4[1:], start=1):
+                            nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55)
+                        j4b_ver = verifier.verify_batch([acc4_b], text)[0]
+                        if j4b_ver['passed']:
+                            self.stats['r3_split_pass'] += 1
+                            return acc4_b
+                        if j4b_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
+                            best_rows, best_ver = acc4_b, j4b_ver
+
+            # Round 4: 2-char retry sweeping remaining unused style anchors
+            if len(text) == 2:
+                for offset, s_base in ((6, 36187), (7, 40213)):
+                    alt_style2 = (base_idx + offset) % max(1, len(self.styles))
+                    cands4 = self._sample_batch(
+                        text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017, seed + s_base + 3037],
+                        cfg_scale=2.45, steps_mult=1.0, cancel=cancel, progress=progress, style_index=alt_style2,
+                    )
+                    vers4 = verifier.verify_batch([c[0] for c in cands4], text)
+                    passing4 = []
+                    for (rows, attn_sc, _), ver in zip(cands4, vers4):
+                        rk = _rank(attn_sc, ver)
+                        if rk > best_rank:
+                            best_rows, best_ver, best_rank = rows, ver, rk
+                        if ver['passed']:
+                            passing4.append((rk, rows))
+                    if passing4:
+                        if _depth == 0:
+                            self.stats['r4_pass'] += 1
+                        return max(passing4, key=lambda t: t[0])[1]
+
+            if _depth == 0:
+                self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
+            return best_rows
         finally:
-            self.model.to('cpu')
-            if self.device == 'cuda':
-                torch.cuda.empty_cache()
+            if _depth == 0:
+                self.model.to('cpu')
+                if self.device == 'cuda':
+                    self.torch.cuda.empty_cache()
 
     def write(self, text, seed, cancel=None, progress=None, style_index=None):
         if self.is_luhman:
