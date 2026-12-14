@@ -4,6 +4,7 @@ import copy
 import math
 import random
 import re
+import statistics
 import threading
 import time
 import textwrap
@@ -29,6 +30,7 @@ class Builder:
         self.dynamics={**DEFAULT_DYNAMICS,**profile.get('dynamics',{})}
         self.layout_style={**DEFAULT_LAYOUT_STYLE,**profile.get('layoutStyle',{})}
         self.block_seeds=block_seeds or {}
+        self.anchor_style_idx=self.seed%1024
         self.new_page()
 
     def new_page(self):
@@ -45,9 +47,10 @@ class Builder:
             raise InvalidInput('This block is taller than a page. Split it into smaller blocks.')
         if self.y+height>1071:self.new_page()
 
-    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0):
+    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None):
         if not path:return
-        stroke=marks.make_stroke(path,self.rng,self.style,x,y,width,height,self.clock,
+        style=self.style if stroke_width is None else {**self.style,'width':stroke_width}
+        stroke=marks.make_stroke(path,self.rng,style,x,y,width,height,self.clock,
                                  variation=variation,pin=pin,dynamics=self.dynamics,overshoot=overshoot)
         if any(not math.isfinite(p[k]) for p in stroke['points'] for k in ('x','y','p','t')):
             raise InvalidInput('This block produced invalid ink. Adjust its content and try again.')
@@ -64,19 +67,21 @@ class Builder:
         if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
             self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
         if self.personal_pen is not None:
+            if getattr(self.personal_pen,'is_luhman',False):
+                return self.personal_pen.write(content,seed,self.cancel,progress_cb,style_index=self.anchor_style_idx)
             return self.personal_pen.write(content,seed,self.cancel,progress_cb)
         if self.pen is None:
             self.pen=NeuralPen(models_dir)
             self.styles=self.pen.styles(image_lines(self.store,self.profile))
-        style=self.rng.choice(self.styles)
+        style=self.styles[self.anchor_style_idx%len(self.styles)]
         if len(self.styles)>1 and self.style.get('variation',.65)>.2:
             other=self.rng.choice(self.styles)
             if style.shape==other.shape:
-                alpha=self.rng.uniform(.15,.45)
+                alpha=self.rng.uniform(.04,.12)
                 style=style*(1-alpha)+other*alpha
         return self.pen.write(content,style,seed,self.cancel,progress_cb)
 
-    def neural(self,content,height):
+    def _neural_aligned(self,content,height,row_spacing=None):
         self.check()
         rows=self._run_pen(content,self.rng.randrange(2**31),
                            lambda p:self.progress(self.block_index,f'Writing block {self.block_index+1}',p))
@@ -90,12 +95,143 @@ class Builder:
                 current=[(x,y)]
             else:current.append((x,y))
         if len(current)>1:positions.append(current)
+        if len(positions)>=2 and len(positions[0])<=3:
+            xs0=[p[0] for p in positions[0]]; ys0=[p[1] for p in positions[0]]
+            xs1=[p[0] for p in positions[1]]
+            if (max(xs0)-min(xs0))<1.0 and (max(ys0)-min(ys0))<1.0 and (min(xs1)-max(xs0))>3.5:
+                positions=positions[1:]
         points=[p for path in positions for p in path]
         if not points:raise EngineUnavailable('The handwriting engine returned an empty line. Try another reference crop.')
+
+        # 1. Pass 1: Global Theil-Sen slope removal FIRST so high/low ends aren't dropped from anchors
+        minx=min(p[0] for p in points); maxx=max(p[0] for p in points)
+        span_x=maxx-minx
+        ys_init=sorted(p[1] for p in points)
+        core_h=max(1.0,ys_init[int(.85*(len(ys_init)-1))]-ys_init[int(.15*(len(ys_init)-1))])
+        def _meta(paths):
+            out=[]
+            for st in paths:
+                sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
+                out.append({'pts':st,'minx':min(sxs),'maxx':max(sxs),'miny':min(sys_),'maxy':max(sys_),
+                            'xmid':0.5*(min(sxs)+max(sxs)),'h':max(sys_)-min(sys_)})
+            return out
+
+        stroke_meta=_meta(positions)
+        non_tiny=[s for s in stroke_meta if s['h']>=0.28*core_h] or stroke_meta
+        if len(non_tiny)>=3 and span_x>4.0:
+            nt_sorted=sorted(non_tiny,key=lambda s:s['xmid'])
+            slopes=[]
+            for i in range(len(nt_sorted)):
+                a=nt_sorted[i]
+                for j in range(i+1,len(nt_sorted)):
+                    b=nt_sorted[j]
+                    dx_pair=b['xmid']-a['xmid']
+                    if dx_pair>2.0:
+                        slopes.append((b['maxy']-a['maxy'])/dx_pair)
+            if slopes:
+                g_slope=max(-0.50,min(0.50,statistics.median(slopes)))
+                positions=[[(px,py-0.95*g_slope*(px-minx)) for px,py in st] for st in positions]
+
+        # 2. Pass 2: Local Gaussian baseline ribbon on already-detrended strokes
+        points=[p for path in positions for p in path]
+        minx=min(p[0] for p in points); maxx=max(p[0] for p in points); span_x=maxx-minx
+        ys_det=sorted(p[1] for p in points)
+        core_h=max(1.0,ys_det[int(.85*(len(ys_det)-1))]-ys_det[int(.15*(len(ys_det)-1))])
+        stroke_meta=_meta(positions)
+        non_tiny=[s for s in stroke_meta if s['h']>=0.28*core_h] or stroke_meta
+        med_bottom=statistics.median(s['maxy'] for s in non_tiny)
+        anchors=[s for s in non_tiny if abs(s['maxy']-med_bottom)<=0.30*core_h]
+        if len(anchors)<2:anchors=non_tiny
+
+        if len(anchors)>=3 and span_x>4.0:
+            sigma_x=max(3.5,min(10.0,core_h*1.6))
+            b_ref=statistics.median(a['maxy'] for a in anchors)
+            level_strength=0.92 if self.spec['paper']['style']=='lined' else 0.88
+            max_resid=0.14*core_h
+            def local_b(px):
+                num,den=0.0,0.0
+                for a in anchors:
+                    w=math.exp(-0.5*((px-a['xmid'])/sigma_x)**2)
+                    num+=w*a['maxy']; den+=w
+                return num/den if den>1e-9 else b_ref
+            leveled=[]
+            for st in positions:
+                nst=[]
+                for px,py in st:
+                    delta=local_b(px)-b_ref
+                    keep=max(-max_resid,min(max_resid,(1.0-level_strength)*delta))
+                    nst.append((px,py-delta+keep))
+                leveled.append(nst)
+            positions=leveled
+
+        # 3. Soft global slant stabilization on near-vertical stems
+        b_ref_post=statistics.median(max(p[1] for p in st) for st in positions)
+        stems=[]
+        for st in positions:
+            for a,b in zip(st,st[1:]):
+                dx,dy=b[0]-a[0],b[1]-a[1]
+                if abs(dy)>0.35 and abs(dx)<abs(dy)*0.9:
+                    stems.append(dx/dy)
+        if len(stems)>=6:
+            obs_slant=statistics.median(stems)
+            target_slant=-self.style.get('slant',0.0)
+            if abs(obs_slant-target_slant)>0.05:
+                corr=0.85*(obs_slant-target_slant)
+                positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
+
+        # 4. Consistent core-height scaling + soft ascender/descender guards + open X spacing
+        points=[p for path in positions for p in path]
         minx,miny=min(p[0] for p in points),min(p[1] for p in points)
         maxx,maxy=max(p[0] for p in points),max(p[1] for p in points)
-        scale=height/max(maxy-miny,.01)
-        return [[((x-minx)*scale,(y-miny)*scale) for x,y in path] for path in positions],(maxx-minx)*scale
+        raw_h=max(maxy-miny,.01)
+        ys_all=sorted(p[1] for p in points)
+        core_post=max(1.0,ys_all[int(.85*(len(ys_all)-1))]-ys_all[int(.15*(len(ys_all)-1))])
+        post_non_tiny=[st for st in positions if (max(p[1] for p in st)-min(p[1] for p in st))>=0.28*core_post] or positions
+        post_med_bot=statistics.median(max(p[1] for p in st) for st in post_non_tiny)
+        post_anchors=[max(p[1] for p in st) for st in post_non_tiny if abs(max(p[1] for p in st)-post_med_bot)<=0.30*core_post]
+        true_baseline=statistics.median(post_anchors) if post_anchors else post_med_bot
+        body_h=max(1.0,true_baseline-ys_all[int(.12*(len(ys_all)-1))])
+
+        unit_h=getattr(self.personal_pen,'unit_height',None) if self.personal_pen is not None else None
+        if unit_h:
+            s_fixed=(height*0.68)/(unit_h*0.56)
+            s_meas=(height*0.60)/body_h
+            scale_y=0.50*s_meas+0.50*s_fixed
+            scale_y=max(0.85*s_fixed,min(1.15*s_fixed,scale_y))
+        else:
+            scale_y=(height*0.58)/body_h
+            scale_y=min(height*1.35/raw_h,max(height*0.50/raw_h,scale_y))
+
+        eff_row=row_spacing if (row_spacing and height<=row_spacing*1.05) else None
+        max_asc_px=(eff_row-4.0) if eff_row is not None else (height*0.95)
+        if (true_baseline-miny)*scale_y>max_asc_px and (true_baseline-miny)>1e-6:
+            asc_thresh=true_baseline-(max_asc_px*0.78)/scale_y
+            max_asc_units=max_asc_px/scale_y
+            top_cap=true_baseline-max_asc_units
+            if asc_thresh>miny+1e-6:
+                asc_ratio=(max_asc_units*0.22)/(asc_thresh-miny)
+                positions=[[(px,(asc_thresh-(asc_thresh-py)*asc_ratio) if py<asc_thresh else py) for px,py in st] for st in positions]
+                miny=top_cap
+
+        max_desc_px=(eff_row*0.26) if eff_row is not None else (height*0.34)
+        if (maxy-true_baseline)*scale_y>max_desc_px and (maxy-true_baseline)>1e-6:
+            max_desc=max_desc_px/scale_y
+            ratio=max_desc/(maxy-true_baseline)
+            positions=[[(px,(true_baseline+(py-true_baseline)*ratio) if py>true_baseline else py) for px,py in st] for st in positions]
+
+        raw_w=max(maxx-minx,.01)
+        scale_x=scale_y*1.16
+        min_adv=len(content)*height*0.36
+        if raw_w*scale_x<min_adv and raw_w>0.5:
+            scale_x=min(scale_y*1.48,min_adv/raw_w)
+
+        scaled_paths=[[((px-minx)*scale_x,(py-miny)*scale_y) for px,py in path] for path in positions]
+        baseline_y=(true_baseline-miny)*scale_y
+        return scaled_paths,raw_w*scale_x,baseline_y
+
+    def neural(self,content,height):
+        paths,advance,_=self._neural_aligned(content,height)
+        return paths,advance
 
     def glyph(self,char,x,y,width,height):
         personal=marks.personal_paths(self.store,self.profile,char,self.rng)
@@ -104,8 +240,8 @@ class Builder:
         elif char in CHARS and not char.isspace():
             paths,advance=self.neural(char,height)
             factor=min(1,width/max(advance,.01))
-            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined')
-            for path in paths:self.emit(path,x,y,factor,1,variation=True)
+            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined',subtle=True)
+            for path in paths:self.emit(path,x,y,factor,1,variation=False)
             return
         else:
             paths=marks.symbol_paths(char)
@@ -115,23 +251,26 @@ class Builder:
             if warning not in self.warnings:self.warnings.append(warning)
         for path in paths:self.emit(path,x,y,width,height)
 
-    def write_run(self,content,x,y,size=18,max_width=690):
-        if not content.strip():return
+    def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None):
+        if not content.strip():return 0.0
         personal=marks.personal_paths(self.store,self.profile,content,self.rng)
         if personal:
-            for path in personal:self.emit(path,x,y,min(max_width,size*len(content)*.55),size)
-            return
+            w=min(max_width,size*len(content)*.55)
+            draw_y=(baseline_y-size) if baseline_y is not None else y
+            for path in personal:self.emit(path,x,draw_y,w,size)
+            return w
         unsupported=[c for c in content if c not in CHARS]
         if not unsupported:
             allow_tilt=self.spec['paper']['style']!='lined'
             variation=self.style.get('variation',.65)
-            # Break long lines into organic phrase chunks when variation is active so consecutive words drift subtly
-            if allow_tilt and variation>.25 and len(content)>24 and ' ' in content:
+            # Balanced 16-24 char phrase windowing keeps Luhman cross-attention sharp and prevents fused letters
+            if len(content)>26 and ' ' in content:
+                target_len=max(16,min(24,math.ceil(len(content)/max(2,round(len(content)/20)))))
                 words=content.split(' ')
                 chunks,buf=[],''
                 for w in words:
                     cand=(buf+' '+w).strip()
-                    if buf and len(cand)>18:
+                    if buf and len(cand)>target_len:
                         chunks.append(buf);buf=w
                     else:
                         buf=cand
@@ -139,39 +278,51 @@ class Builder:
                 if len(chunks)>1:
                     cx=x
                     rem=max_width
+                    target_bl=baseline_y if baseline_y is not None else (y+size*.74)
                     for chunk in chunks:
-                        chunk_w=min(rem,max(size*.9,size*.56*len(chunk)))
-                        self.write_run(chunk,cx,y+(self.rng.uniform(-1.3,1.3)*variation),size,chunk_w)
-                        gap=size*(.32+self.rng.uniform(-.06,.14)*variation)
-                        cx+=chunk_w+gap
+                        used_w=self.write_run(chunk,cx,y,size,rem,baseline_y=target_bl,row_spacing=row_spacing)
+                        gap=size*(.42+self.rng.uniform(-.04,.06)*variation)
+                        cx+=used_w+gap
                         rem=max(8,max_width-(cx-x))
                         if rem<=12:break
-                    return
-            paths,advance=self.neural(content,size)
+                    return cx-x
+            paths,advance,ink_bl=self._neural_aligned(content,size,row_spacing=row_spacing)
             scale=min(1,max_width/max(advance,.01))
-            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt)
-            for path in paths:self.emit(path,x,y,scale,scale,variation=True)
-            return
-        # Split only at unsupported punctuation; letter connections within each run remain generative.
+            paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt,subtle=True)
+            draw_y=((baseline_y-1.2)-ink_bl*scale) if baseline_y is not None else y
+            sw=self.style.get('width',1.1)*max(0.65,min(1.0,size/18.0))
+            for path in paths:self.emit(path,x,draw_y,scale,scale,variation=False,stroke_width=sw)
+            return advance*scale
+        # Split only at unsupported symbols; letter connections within each run remain generative.
+        start_x=x
         portions=re.findall(r'['+re.escape(CHARS)+r']+|[^'+re.escape(CHARS)+r']',content)
         for portion in portions:
-            portion_width=min(max_width,size*.55*len(portion))
             if len(portion)==1 and portion not in CHARS:
-                self.glyph(portion,x,y,size*.65,size)
+                pad=size*.14
+                sym_w=min(max_width,size*.58)
+                sym_y=(baseline_y-size*.86) if baseline_y is not None else y
+                self.glyph(portion,x+pad,sym_y,max(4.0,sym_w-pad),size*.86)
+                portion_width=sym_w+pad
             elif portion.strip():
-                self.write_run(portion,x,y,size,portion_width)
+                portion_width=self.write_run(portion,x,y,size,max_width,baseline_y=baseline_y,row_spacing=row_spacing)
+            else:
+                portion_width=min(max_width,size*.35*len(portion))
             x+=portion_width
             max_width=max(1,max_width-portion_width)
+        return x-start_x
 
     def paragraph(self,block):
         size=self.style.get('height',18)*(1.45 if block['kind']=='heading' else 1)
-        spacing=max(self.spec['paper']['spacing'],size*1.3)
         is_lined=self.spec['paper']['style']=='lined'
+        spacing=max(self.spec['paper']['spacing'],size*(1.32 if is_lined else 1.48))
         if is_lined:
             rule=self.spec['paper']['spacing']
             self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
             spacing=math.ceil(spacing/rule)*rule
-        limit=min(100,max(10,int(690/(size*.57))))
+        elif self.spec['paper']['style']=='grid' and spacing<=28:
+            rule=self.spec['paper']['spacing']
+            spacing=math.ceil(spacing/rule)*rule
+        limit=min(85,max(12,int(670/(size*.64))))
         margin_jit=0.0 if is_lined else self.layout_style.get('margin_jitter',4.0)*self.style.get('variation',.65)
         line_jit=0.0 if is_lined else self.layout_style.get('line_spacing_jitter',2.0)*self.style.get('variation',.65)
         for paragraph in block['text'].split('\n'):
@@ -184,8 +335,12 @@ class Builder:
                 dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                 dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
                 start_x=max(24.0,52+dx+indent*size*.55)
-                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,690-dx-indent*size*.55))
+                target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                row_sp=self.spec['paper']['spacing'] if self.spec['paper']['style'] in ('lined','grid') else None
+                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,690-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
                 self.y+=spacing+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+        if block['kind']=='heading':
+            self.y+=6
 
     def equation(self,block):
         scale=min(1,690/max(1,block['width']),900/max(1,block['height']))
@@ -229,15 +384,15 @@ class Builder:
             elif len(path)>1:self.emit(path,x,y,pin=False)
         if block.get('labels'):
             self.write_run('x',x+625,y+axis_y-8,12,16)
-            self.write_run('y',x+axis_x+8,y-14,12,16)
+            self.write_run('y',x+axis_x+10,y-14,12,16)
             for i in (0,2,4,6,8,10):
                 px=620*i/10
                 value=xmin+(xmax-xmin)*i/10
-                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+8,11,50)
+                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+14,11,50)
             for i in (1,2,4,5):
                 py=240*i/6
                 value=ymax-(ymax-ymin)*i/6
-                self.write_run(f'{value:.3g}',x+axis_x+6,y+py-5,11,50)
+                self.write_run(f'{value:.3g}',x+axis_x+10,y+py-5,11,50)
         self.mapping[-1]['plotRange']=geometry['range']
         self.y+=285
 
@@ -285,7 +440,15 @@ class Builder:
             for path in paths:
                 self.emit(path, x, y, pin=is_connector, overshoot=0.0 if is_connector else overshoot*.7)
             if element.get('label'):
-                self.write_run(element['label'],x+px+5,y+py+5,16,min(685-px,max(50,w-10)))
+                lbl=element['label']
+                if shape in ('rectangle','rounded','circle','diamond'):
+                    l_size=min(15.0,max(11.0,abs(h)*0.36))
+                    est_w=min(max(30.0,w-16.0),len(lbl)*l_size*0.52)
+                    lx=x+px+max(8.0,(w-est_w)*0.5)
+                    bl_y=y+py+abs(h)*0.5+l_size*0.30
+                    self.write_run(lbl,lx,bl_y-l_size,l_size,min(685-px,max(40,w-16)),baseline_y=bl_y)
+                else:
+                    self.write_run(lbl,x+px+5,y+py+5,14,min(685-px,max(50,w-10)))
         self.y+=required
 
     def table(self,block):
@@ -466,7 +629,10 @@ class Builder:
                 self.emit(marks.sketchy_ellipse(nx,ny,node_w*.54,node_h*.68,self.rng,overshoot),0,0,pin=False)
 
             text_w=max(24.0,node_w-10.0)
-            self.write_run(node['label'],bx+5.0,ny-label_size*.55,label_size,text_w)
+            est_w=min(text_w,len(node['label'])*label_size*0.50)
+            lx=bx+max(5.0,(node_w-est_w)*0.5)
+            bl_y=(ny+node_h*0.32) if node_shape=='underline' else (ny+label_size*0.30)
+            self.write_run(node['label'],lx,bl_y-label_size,label_size,text_w,baseline_y=bl_y)
             for child in node.get('children') or []:
                 render_node(child)
 

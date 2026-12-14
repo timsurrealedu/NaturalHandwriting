@@ -1,6 +1,6 @@
-# Verification, 2026-12-01
+# Verification, 2026-12-14
 
-The workspace, Flexcil PDF & image reference import, humanizer engine, open tables, top-down trees, technical drawing paths, Colab dataset export / `.pt` checkpoint import, and the CPU-verified PyTorch neural model are tested and passing. Local Ollama chat is intentionally omitted for now (direct commands and `Edit directly` work offline). No personal handwriting reference has been supplied yet, so personal style fidelity and Colab Pro fine-tuning runs remain pending user samples.
+The workspace, Flexcil PDF vector stroke extraction & image reference import, humanizer engine, open tables, top-down trees, technical drawing paths, Colab dataset export / `luhman_writer_v1` personal checkpoint fine-tuning & import, and the CPU-verified PyTorch neural model are tested and passing. Local Ollama chat is intentionally omitted (`Edit directly` and slash commands work offline). Personal style fine-tuning was run on Colab L4 using 368 calibrated vector stroke sequences extracted from Timothy's 8 unique Flexcil PDFs (`scripts/extract_flexcil_strokes.py`, `scripts/build_vector_training_data.py`, `scripts/train_personal_writer.py`), with end-to-end Grid and Lined showcase notebooks (PNG + vector PDF) rendered and visually inspected in `.local/timothy_run/final_showcase/`.
 
 | Check | Result |
 | --- | --- |
@@ -13,7 +13,7 @@ The workspace, Flexcil PDF & image reference import, humanizer engine, open tabl
 | Python model install | **Passed**: Python 3.11.15 in `.venv`, PyTorch `2.8.0+cpu`, TensorFlow `2.15.1`, OpenCV `4.11.0.86`, FastAPI `0.135.1`; `model_weights.h5` and `mobilenet_v2.h5` downloaded and checksum-verified in `~/.local/share/NaturalHandwriting/models` |
 | Neural numerical parity | **Passed**: `scripts/verify_model.py` passed across all 3 encoder widths (`96`, `384`, `960`), writer sequence lengths (`104`, `256`), pen lifts, attention, and 3 reverse diffusion steps (`maxAbsError <= 1.55e-5`, within `rtol=2e-4`, `atol=2e-4`/`5e-4`). End-to-end `Builder` smoke check generated 1 page / 29 strokes (`text` + `table` + `tree`, 0 warnings) |
 | Local chat/vision | Skipped intentionally: `ollama` and `qwen3-vl:4b` not installed (`Edit directly` and `/text`, `/math`, `/plot`, `/table`, `/tree`, `/diagram` commands work offline) |
-| Real tablet / Colab GPU fine-tuning | Pending user's personal photos / Flexcil PDFs and Colab Pro training run |
+| Personal Flexcil vector fine-tune | **Passed**: 2,000-step L2-SP + differential LR + CFG training on Colab L4 (`val_loss=0.1308`, step 1500 EMA checkpoint `personal_stroke_denoiser.pt` installed in `Timothy Labeled`), plus Grid (`580 strokes`, 2 pages) and Lined (`313 strokes`, 1 page) PNG/PDF showcases visually verified |
 
 Screenshots and example exports are development artifacts in `.local/verification`, excluded from the distributable. All test references are explicitly synthetic. The Windows/Linux model setup scripts have been syntax reviewed; a successful online installation is still required to validate them end to end.
 

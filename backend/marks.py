@@ -202,14 +202,19 @@ def make_stroke(path, rng, style, x=0, y=0, width=1, height=1, time=0, color='#2
         if points:
             distance = math.hypot(nx - points[-1]['x'], ny - points[-1]['y'])
             duration += max(3, distance / max(.02, style.get('speed', .11)))
+        else:
+            distance = 0.0
         if is_recorded:
             duration = sample['t'] - path[0]['t']
             pressure = sample['p']
         else:
-            taper = 0.82 + 0.18 * (math.sin(math.pi * fraction) ** 0.35) if len(path) > 3 else 1.0
-            base_p = style.get('pressure', .5) * taper
-            jitter_p = max(0.06, p_std * 1.3) * math.sin(fraction * math.tau * 1.3 + phase1) + 0.04 * math.cos(fraction * math.tau * 3.1 + phase2)
-            pressure = max(.05, min(1.0, base_p + jitter_p))
+            taper = 0.78 + 0.22 * (math.sin(math.pi * fraction) ** 0.35) if len(path) > 3 else 1.0
+            # Subtle velocity-aware modulation: slower corners/turns press slightly firmer
+            vel_factor = 1.0 + 0.08 * max(-1.0, min(1.0, 1.0 - distance / 2.2)) if len(path) > 3 else 1.0
+            base_p = style.get('pressure', .5) * taper * vel_factor
+            jitter_amp = max(0.04, p_std * (1.2 if variation else 0.55))
+            jitter_p = jitter_amp * math.sin(fraction * math.tau * 1.3 + phase1) + 0.025 * math.cos(fraction * math.tau * 3.1 + phase2)
+            pressure = max(.08, min(1.0, base_p + jitter_p))
         points.append({'x': nx, 'y': ny, 'p': pressure, 't': time + duration})
     # Identifiers follow the request's RNG so a fixed seed also reproduces its exported document.
     import uuid
@@ -217,7 +222,7 @@ def make_stroke(path, rng, style, x=0, y=0, width=1, height=1, time=0, color='#2
             'width': max(.1, style.get('width', 1.1)), 'points': points, 'rendering': 'direct', 'pressureSensitive': True}
 
 
-def humanize_neural_paths(paths, rng, style, dynamics=None, allow_tilt=True):
+def humanize_neural_paths(paths, rng, style, dynamics=None, allow_tilt=True, subtle=False):
     """Apply subtle organic baseline tilt, drift, slant jitter, and scale variation to neural lines."""
     if not paths:
         return paths
@@ -233,13 +238,21 @@ def humanize_neural_paths(paths, rng, style, dynamics=None, allow_tilt=True):
     maxy = max(p[1] for p in all_pts)
     mid_y = (miny + maxy) * 0.5
     drift_strength = (dynamics or {}).get('baseline_drift', 0.35)
-    tilt = rng.gauss(0.0, 0.009 * variation * (0.5 + drift_strength)) if allow_tilt else 0.0
-    tilt = max(-0.028, min(0.028, tilt))
-    slant_jitter = rng.gauss(0.0, (dynamics or {}).get('slant_std', 0.06) * variation * 0.5)
-    scale_x = 1.0 + rng.uniform(-0.035, 0.035) * variation
-    scale_y = 1.0 + rng.uniform(-0.045, 0.045) * variation
-    wave_phase = rng.uniform(0, math.tau)
-    wave_amp = (1.1 * variation * drift_strength) if allow_tilt else 0.0
+    if subtle:
+        tilt = 0.0
+        slant_jitter = 0.0
+        scale_x = 1.0 + rng.uniform(-0.015, 0.015) * variation
+        scale_y = 1.0
+        wave_amp = 0.0
+        wave_phase = 0.0
+    else:
+        tilt = rng.gauss(0.0, 0.008 * variation * (0.5 + drift_strength)) if allow_tilt else 0.0
+        tilt = max(-0.018, min(0.018, tilt))
+        slant_jitter = rng.gauss(0.0, (dynamics or {}).get('slant_std', 0.06) * variation * 0.35)
+        scale_x = 1.0 + rng.uniform(-0.025, 0.025) * variation
+        scale_y = 1.0 + rng.uniform(-0.025, 0.025) * variation
+        wave_phase = rng.uniform(0, math.tau)
+        wave_amp = (1.1 * variation * drift_strength) if allow_tilt else 0.0
     cos_t, sin_t = math.cos(tilt), math.sin(tilt)
     out = []
     for path in paths:
