@@ -262,10 +262,10 @@ class Builder:
                 corr=0.85*(obs_slant-target_slant)
                 positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
 
-        # Pass 2d: Per-digit vertical harmonization, flying top-bar clamp & decimal dot snap for multi-char numbers
+        # Pass 2d: Per-digit vertical harmonization, flying top-bar clamp, soft slant damping & decimal dot snap
         is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
         is_short_sym=(not is_numeric and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
-        if is_numeric and len(content)>=2 and len(positions)>=2:
+        if is_numeric and len(positions)>=1:
             pts_d=[p for st in positions for p in st]
             ys_d=sorted(p[1] for p in pts_d)
             core_d=max(1.0,ys_d[int(.85*(len(ys_d)-1))]-ys_d[int(.15*(len(ys_d)-1))])
@@ -284,23 +284,23 @@ class Builder:
             lead_minus=content.lstrip().startswith('-')
             # Clamp detached wide horizontal bars (e.g., flying roof on '5') and align over parent digit
             roof_idxs=set()
-            for m in smeta:
-                if lead_minus and m['minx']<=minx_d+0.20*span_d and m['h']<0.30*med_dh_pre:
-                    continue
-                if m['h']<0.28*med_dh_pre and m['w']>1.15*med_dh_pre:
-                    under=[b for b in smeta if b['idx']!=m['idx'] and b['h']>=0.35*med_dh_pre
-                           and b['minx']-0.18*med_dh_pre<=m['maxx'] and b['maxx']+0.18*med_dh_pre>=m['minx']
-                           and b['miny']>=m['maxy']-0.20*med_dh_pre]
-                    if under:
-                        parent=min(under,key=lambda b:abs(b['minx']-m['minx']))
-                        x0=m['minx']
-                        dx_align=parent['minx']-x0
-                        target_bar_w=min(0.78*med_dh_pre,max(parent['w']*1.05,0.55*med_dh_pre))
-                        sw_scale=target_bar_w/max(m['w'],1e-6)
-                        dy_bar=(parent['miny']-0.08*med_dh_pre)-m['maxy'] if m['maxy']<parent['miny']-0.15*med_dh_pre else 0.0
-                        positions[m['idx']]=[(parent['minx']+(px-x0)*sw_scale,py+dy_bar) for px,py in positions[m['idx']]]
-                        roof_idxs.add(m['idx'])
-            # Group vertical digit bodies into x-separated components (ignore dots, lead '-', & flat roofs so roofs never bridge digits)
+            if len(positions)>=2:
+                for m in smeta:
+                    if lead_minus and m['minx']<=minx_d+0.20*span_d and m['h']<0.30*med_dh_pre:
+                        continue
+                    if m['h']<0.28*med_dh_pre and m['w']>1.15*med_dh_pre:
+                        under=[b for b in smeta if b['idx']!=m['idx'] and b['h']>=0.35*med_dh_pre
+                               and b['minx']-0.18*med_dh_pre<=m['maxx'] and b['maxx']+0.18*med_dh_pre>=m['minx']
+                               and b['miny']>=m['maxy']-0.20*med_dh_pre]
+                        if under:
+                            parent=min(under,key=lambda b:abs(b['minx']-m['minx']))
+                            x0=m['minx']
+                            target_bar_w=min(0.78*med_dh_pre,max(parent['w']*1.05,0.55*med_dh_pre))
+                            sw_scale=target_bar_w/max(m['w'],1e-6)
+                            dy_bar=(parent['miny']-0.08*med_dh_pre)-m['maxy'] if m['maxy']<parent['miny']-0.15*med_dh_pre else 0.0
+                            positions[m['idx']]=[(parent['minx']+(px-x0)*sw_scale,py+dy_bar) for px,py in positions[m['idx']]]
+                            roof_idxs.add(m['idx'])
+            # Group vertical digit bodies into x-separated components (ignore dots, lead '-', & flat roofs)
             smeta=_sboxes(positions)
             tall_strokes=[
                 m for m in smeta
@@ -332,16 +332,41 @@ class Builder:
                 med_dh=statistics.median(c['h'] for c in digit_comps)
                 bl_c=statistics.median(c['maxy'] for c in digit_comps)
                 for c in digit_comps:
-                    if c['h']<0.88*med_dh or c['h']>1.12*med_dh:
-                        target_h=0.25*c['h']+0.75*med_dh
+                    dy_base=0.75*(bl_c-c['maxy'])
+                    sy=1.0
+                    if c['h']<0.90*med_dh or c['h']>1.10*med_dh:
+                        target_h=0.22*c['h']+0.78*med_dh
                         sy=target_h/max(c['h'],1e-6)
+                    if abs(dy_base)>1e-4 or abs(sy-1.0)>1e-4:
+                        cur_bot=c['maxy']+dy_base
                         for idx_st in c['indices']:
-                            positions[idx_st]=[(px,bl_c+(py-bl_c)*sy) for px,py in positions[idx_st]]
+                            positions[idx_st]=[(px,cur_bot+((py+dy_base)-cur_bot)*sy) for px,py in positions[idx_st]]
+                        c['miny']=cur_bot+((c['miny']+dy_base)-cur_bot)*sy
+                        c['maxy']=cur_bot
+                        c['h']=c['maxy']-c['miny']
+            # Deadband-preserving soft per-digit slant damping (leaves |d_slant - t_slant| <= 0.09 untouched)
+            t_slant=max(-0.06,min(0.06,-self.style.get('slant',0.0)))
+            for c in digit_comps:
+                c_pts=[p for idx_st in c['indices'] for p in positions[idx_st]]
+                if len(c_pts)<2 or c['h']<1.0:
+                    continue
+                top_xs=[p[0] for p in c_pts if p[1]<=c['miny']+0.30*c['h']]
+                bot_xs=[p[0] for p in c_pts if p[1]>=c['maxy']-0.30*c['h']]
+                if not top_xs or not bot_xs:
+                    continue
+                d_slant=(statistics.mean(top_xs)-statistics.mean(bot_xs))/c['h']
+                diff=d_slant-t_slant
+                if abs(diff)>0.09:
+                    excess=diff-math.copysign(0.07,diff)
+                    corr=max(-0.22,min(0.22,0.75*excess))
+                    mid_y=0.5*(c['miny']+c['maxy'])
+                    for idx_st in c['indices']:
+                        positions[idx_st]=[(px+corr*(py-mid_y),py) for px,py in positions[idx_st]]
             # Snap interior decimal dots cleanly near digit baseline
             smeta=_sboxes(positions)
-            if digit_comps:
-                dig_minx=min(c['minx'] for c in digit_comps)
-                dig_maxx=max(c['maxx'] for c in digit_comps)
+            if digit_comps and len(positions)>=2:
+                dig_minx=min(min(p[0] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
+                dig_maxx=max(max(p[0] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
                 bl_dot=statistics.median(max(p[1] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
                 for m in smeta:
                     if m['h']<0.28*core_d and m['w']<0.35*core_d:

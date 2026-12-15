@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from backend import references
+from backend import ocr_verifier, references
 from backend.generation import Builder
-from backend.ocr_verifier import match_target, stroke_neatness_score
+from backend.ocr_verifier import match_target, render_digit_in_context, stroke_neatness_score
 from backend.personal_pen import PersonalStrokePen
 from backend.schema import page_spec
 from backend.storage import Store
@@ -416,6 +416,137 @@ class OcrAndAlignmentTests(unittest.TestCase):
             self.assertAlmostEqual(min(p['x'] for p in j_pts), 119.0, delta=1.5)
             j_h = max(p['y'] for p in j_pts) - min(p['y'] for p in j_pts)
             self.assertAlmostEqual(j_h, 16.0, delta=1.5)
+
+    def test_single_digit_context_ocr_accepts_upright_1_4_8_9_and_rejects_malformed(self):
+        upright_1 = _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0)]])
+        tick_1 = _strokes_to_deltas([[(-0.6, 0.8), (0.0, 0.0), (0.0, 6.0)]])
+        bad_7_as_1 = _strokes_to_deltas([[(0.0, 0.0), (3.2, 0.0), (1.0, 6.0)]])
+        clean_4 = _strokes_to_deltas([[(0.0, 0.0), (0.0, 3.2), (3.0, 3.2)], [(2.2, 0.0), (2.2, 6.0)]])
+        bad_tri_4 = _strokes_to_deltas([[(1.8, 0.0), (0.0, 5.5), (3.6, 5.5), (1.8, 0.0)]])
+        clean_8 = _strokes_to_deltas([[(1.5, 0.0), (0.3, 1.2), (1.5, 2.8), (2.7, 4.4), (1.5, 6.0), (0.2, 4.5), (1.5, 2.8), (2.6, 1.3), (1.5, 0.0)]])
+        clean_9 = _strokes_to_deltas([[(2.4, 1.2), (1.3, 0.0), (0.2, 1.2), (1.2, 2.6), (2.5, 1.6), (2.3, 6.0)]])
+        bad_gt_7 = _strokes_to_deltas([[(0.0, 0.0), (3.0, 2.5), (0.0, 5.0)]])
+
+        for seq in (upright_1, tick_1, clean_4, clean_8, clean_9):
+            im = render_digit_in_context(seq)
+            self.assertIsNotNone(im)
+            self.assertGreater(im.width, im.height)
+
+        if not ocr_verifier.is_available():
+            self.skipTest('PARSeq dependencies unavailable')
+        try:
+            verifier = ocr_verifier.get_verifier()
+        except Exception as exc:
+            self.skipTest(f'PARSeq model unavailable: {exc}')
+
+        res_1 = verifier.verify_batch([upright_1, tick_1, bad_7_as_1], '1')
+        self.assertTrue(res_1[0]['passed'])
+        self.assertTrue(res_1[1]['passed'])
+        self.assertFalse(res_1[2]['passed'])
+
+        res_4 = verifier.verify_batch([clean_4, bad_tri_4], '4')
+        self.assertTrue(res_4[0]['passed'])
+        self.assertFalse(res_4[1]['passed'])
+
+        self.assertTrue(verifier.verify_batch([clean_8], '8')[0]['passed'])
+        self.assertTrue(verifier.verify_batch([clean_9], '9')[0]['passed'])
+        self.assertFalse(verifier.verify_batch([bad_gt_7], '7')[0]['passed'])
+
+    def test_neatness_penalizes_slanted_lopsided_digits_preserving_natural_variance(self):
+        # Natural slight slant (~0.06) on '4' gets zero slant penalty (vs extreme slant ~0.30)
+        natural_4 = _strokes_to_deltas([[(0.3, 0.0), (0.1, 3.2), (2.5, 3.2)], [(2.5, 0.0), (2.2, 1.5), (1.8, 3.0), (1.5, 4.5), (1.1, 6.0)]])
+        slanted_4 = _strokes_to_deltas([[(2.4, 0.0), (1.4, 3.2), (3.8, 3.2)], [(4.4, 0.0), (3.7, 1.5), (3.0, 3.0), (2.3, 4.5), (1.6, 6.0)]])
+        self.assertGreater(stroke_neatness_score(natural_4, '4'), stroke_neatness_score(slanted_4, '4') + 0.35)
+
+        # Wide L/T-base '1' and lopsided '8' are penalized
+        wide_1 = _strokes_to_deltas([[(2.0, 0.0), (2.0, 5.0)], [(0.0, 5.0), (4.0, 5.0)]])
+        upright_1 = _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0)]])
+        self.assertGreater(stroke_neatness_score(upright_1, '1'), -0.05)
+        self.assertLess(stroke_neatness_score(wide_1, '1'), -0.30)
+
+        lopsided_8 = _strokes_to_deltas([[(2.8, 0.0), (1.6, 1.5), (2.2, 3.0), (1.0, 4.5), (0.2, 6.0), (0.0, 4.5), (2.0, 3.0), (3.6, 1.5), (2.8, 0.0)]])
+        balanced_8 = _strokes_to_deltas([[(1.5, 0.0), (0.3, 1.2), (1.5, 2.8), (2.7, 4.4), (1.5, 6.0), (0.2, 4.5), (1.5, 2.8), (2.6, 1.3), (1.5, 0.0)]])
+        self.assertGreater(stroke_neatness_score(balanced_8, '8'), -0.05)
+        self.assertLess(stroke_neatness_score(lopsided_8, '8'), stroke_neatness_score(balanced_8, '8'))
+
+        # Opposing slants inside a multi-digit number ('14') are penalized
+        opposing_14 = _strokes_to_deltas([
+            [(1.5, 0.0), (0.0, 6.0)],
+            [(2.4, 0.0), (3.0, 3.2), (5.5, 3.2)],
+            [(4.4, 0.0), (5.6, 6.0)],
+        ])
+        aligned_14 = _strokes_to_deltas([
+            [(0.2, 0.0), (0.0, 6.0)],
+            [(1.5, 0.0), (1.5, 3.2), (4.2, 3.2)],
+            [(3.6, 0.0), (3.5, 6.0)],
+        ])
+        self.assertLess(stroke_neatness_score(opposing_14, '14'), stroke_neatness_score(aligned_14, '14'))
+
+    def test_pass2d_damps_extreme_digit_slant_with_natural_deadband_and_preserves_clearance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '4'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            def _slant_of(paths):
+                pts = [p for st in paths for p in st]
+                miny, maxy = min(p[1] for p in pts), max(p[1] for p in pts)
+                h = maxy - miny
+                tx = [p[0] for p in pts if p[1] <= miny + 0.30 * h]
+                bx = [p[0] for p in pts if p[1] >= maxy - 0.30 * h]
+                return (sum(tx) / len(tx) - sum(bx) / len(bx)) / h
+
+            # 1. Subtle natural slant (+0.05) is left untouched
+            subtle_4 = _strokes_to_deltas([[(0.3, 0.0), (0.1, 3.0), (2.5, 3.0)], [(2.5, 0.0), (1.1, 6.0)]])
+            builder._run_pen = lambda content, seed, cb: subtle_4
+            p_sub, _, _ = builder._neural_aligned('4', 18)
+            self.assertAlmostEqual(_slant_of(p_sub), 0.05, delta=0.03)
+
+            # 2. Extreme positive slant (+0.25) and negative slant (-0.25) are damped cleanly in the right direction
+            pos_4 = _strokes_to_deltas([[(1.8, 0.0), (1.2, 3.0), (3.2, 3.0)], [(3.4, 0.0), (2.6, 3.0), (1.8, 6.0)]])
+            builder._run_pen = lambda content, seed, cb: pos_4
+            p_pos, _, _ = builder._neural_aligned('4', 18)
+            self.assertLess(abs(_slant_of(p_pos)), 0.14)
+
+            neg_4 = _strokes_to_deltas([[(0.3, 0.0), (0.9, 3.0), (3.2, 3.0)], [(1.8, 0.0), (2.2, 3.0), (2.55, 6.0)]])
+            builder._run_pen = lambda content, seed, cb: neg_4
+            p_neg, _, _ = builder._neural_aligned('4', 18)
+            self.assertLess(abs(_slant_of(p_neg)), 0.22)
+            self.assertGreater(_slant_of(p_neg), -0.22)
+
+            # 3. Multi-digit slanted '49' damps slant without creating neighbor collision
+            slanted_49 = _strokes_to_deltas([
+                [(1.5, 0.0), (0.8, 3.0), (3.0, 3.0)],
+                [(3.2, 0.0), (2.8, 1.5), (2.4, 3.0), (2.0, 4.5), (1.7, 6.0)],
+                [(6.0, 1.2), (5.0, 0.0), (4.0, 1.2), (5.0, 2.5), (6.1, 1.4), (5.4, 3.8), (4.6, 6.0)],
+            ])
+            builder._run_pen = lambda content, seed, cb: slanted_49
+            p_49, _, _ = builder._neural_aligned('49', 18)
+            max_4_x = max(p[0] for st in p_49[:2] for p in st)
+            min_9_x = min(p[0] for p in p_49[2])
+            self.assertGreater(min_9_x - max_4_x, 0.4)
+
+    def test_neatness_penalizes_malformed_2_4_5_7_and_accepts_clean(self):
+        clean_2 = _strokes_to_deltas([[(0.2, 0.8), (1.2, 0.0), (2.4, 0.8), (1.8, 3.0), (0.2, 5.8), (2.6, 5.8)]])
+        e_as_2 = _strokes_to_deltas([[(0.3, 2.6), (1.4, 1.8), (1.2, 0.2), (0.2, 1.8), (0.3, 2.8), (0.4, 5.2), (1.0, 5.6)]])
+        self.assertGreater(stroke_neatness_score(clean_2, '2'), -0.05)
+        self.assertLess(stroke_neatness_score(e_as_2, '2'), -0.70)
+
+        plus_as_4 = _strokes_to_deltas([[(1.8, 0.0), (1.8, 6.0)], [(0.2, 3.0), (3.4, 3.0)]])
+        clean_4 = _strokes_to_deltas([[(0.3, 0.0), (0.1, 3.2), (2.6, 3.2), (2.6, 0.0), (2.2, 6.0)]])
+        self.assertGreater(stroke_neatness_score(clean_4, '4'), -0.05)
+        self.assertLess(stroke_neatness_score(plus_as_4, '4'), -0.70)
+
+        barless_5 = _strokes_to_deltas([[(0.6, 0.2), (0.2, 2.8), (2.2, 3.4), (2.0, 5.6), (0.2, 5.8)]])
+        clean_5 = _strokes_to_deltas([[(2.4, 0.0), (0.3, 0.0), (0.2, 2.6), (2.2, 3.2), (2.4, 5.2), (0.4, 5.8)]])
+        self.assertGreater(stroke_neatness_score(clean_5, '5'), -0.05)
+        self.assertLess(stroke_neatness_score(barless_5, '5'), -0.70)
+
+        gt_as_7 = _strokes_to_deltas([[(0.2, 0.0), (3.0, 2.8), (0.2, 5.8)]])
+        clean_7 = _strokes_to_deltas([[(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)], [(0.8, 3.0), (2.4, 3.0)]])
+        self.assertGreater(stroke_neatness_score(clean_7, '7'), stroke_neatness_score(gt_as_7, '7') + 0.60)
 
 
 if __name__ == '__main__':

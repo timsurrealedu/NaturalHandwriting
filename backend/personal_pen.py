@@ -420,9 +420,10 @@ class PersonalStrokePen:
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
             if passing_all:
+                clean_all = [t for t in passing_all if t[1].get('clean_pass')]
                 if _depth == 0:
-                    self.stats['r2_pass' if len([t for t in passing_all if t[1].get('clean_pass')]) or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
-                return max(passing_all, key=lambda t: t[0])[2]
+                    self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
+                return max(clean_all or passing_all, key=lambda t: t[0])[2]
 
             # Round 2b: Style sweep over additional style anchors before splitting
             sweep_cfgs = [(2, 2.15, 1.0, 8111)] if _depth > 0 else [
@@ -547,39 +548,6 @@ class PersonalStrokePen:
                         return joined3
                     if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                         best_rows, best_ver = joined3, j3_ver
-                if len(text) >= 9 and _depth == 0:
-                    cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
-                    chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
-                    acc4 = self._write_luhman(chunks4[0], seed + 36107, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    for ck_i, ck in enumerate(chunks4[1:], start=1):
-                        nxt4 = self._write_luhman(ck, seed + 36107 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55)
-                    j4_ver = verifier.verify_batch([acc4], text)[0]
-                    if j4_ver['passed']:
-                        self.stats['r3_split_pass'] += 1
-                        return acc4
-                    if j4_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
-                        best_rows, best_ver = acc4, j4_ver
-                    if best_ver['pred'] == text[:-1] and len(text) >= 6:
-                        tail_rows = self._write_luhman(text[-1], seed + 44111, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42)
-                        jt_ver = verifier.verify_batch([joined_tail], text)[0]
-                        if jt_ver['passed']:
-                            self.stats['r3_split_pass'] += 1
-                            return joined_tail
-                        if jt_ver['edit_sim'] >= best_ver['edit_sim'] + 0.05:
-                            best_rows, best_ver = joined_tail, jt_ver
-                    else:
-                        acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        for ck_i, ck in enumerate(chunks4[1:], start=1):
-                            nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55)
-                        j4b_ver = verifier.verify_batch([acc4_b], text)[0]
-                        if j4b_ver['passed']:
-                            self.stats['r3_split_pass'] += 1
-                            return acc4_b
-                        if j4b_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
-                            best_rows, best_ver = acc4_b, j4b_ver
 
             # Round 4: 2-char retry sweeping remaining unused style anchors
             if len(text) == 2:

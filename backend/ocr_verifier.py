@@ -104,6 +104,23 @@ def _decode_clean_polylines(rows):
     return positions
 
 
+def _digit_component_slant(strokes) -> float:
+    """Return signed slant (x_top - x_bot) / h in y-down coords (+ = top leans right)."""
+    pts = [p for st in strokes for p in st]
+    if len(pts) < 2:
+        return 0.0
+    ys = [p[1] for p in pts]
+    miny, maxy = min(ys), max(ys)
+    h = maxy - miny
+    if h < 0.5:
+        return 0.0
+    top_x = [p[0] for p in pts if p[1] <= miny + 0.30 * h]
+    bot_x = [p[0] for p in pts if p[1] >= maxy - 0.30 * h]
+    if not top_x or not bot_x:
+        return 0.0
+    return (statistics.mean(top_x) - statistics.mean(bot_x)) / h
+
+
 def stroke_neatness_score(rows, target: str) -> float:
     """Return geometric neatness score (0 is ideal, negative penalizes floating/canyons/wavy strokes)."""
     positions = _decode_clean_polylines(rows)
@@ -245,12 +262,146 @@ def stroke_neatness_score(rows, target: str) -> float:
 
     upright_pen = 0.0
     tgt_stripped = target.strip()
-    if len(tgt_stripped) == 1 and tgt_stripped in ('J', 'I', 'L', 'F', 'T', '1'):
+    if len(tgt_stripped) == 1 and tgt_stripped in ('J', 'I', 'L', 'F', 'T'):
         raw_h = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
         if raw_h / raw_w < 1.25:
             upright_pen = (1.28 - raw_h / raw_w) * 2.4
 
-    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen + collision_pen + upright_pen)
+    slant_pen = 0.0
+    if is_numeric:
+        raw_h = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
+        lead_minus_s = target.lstrip().startswith('-')
+        s_body = [
+            (i, m) for i, m in enumerate(meta)
+            if m['h'] >= 0.30 * core_h
+            and not (lead_minus_s and m['h'] < 0.30 * core_h and m['minx'] <= minx + 0.22 * raw_w)
+            and not (m['h'] < 0.28 * core_h and m['w'] > 1.15 * core_h)
+        ]
+        s_clusters = []
+        for idx_p, m in sorted(s_body, key=lambda item: item[1]['minx']):
+            if not s_clusters:
+                s_clusters.append({'indices': [idx_p], 'minx': m['minx'], 'maxx': m['maxx'], 'w': max(0.05, m['w']), 'miny': m['miny'], 'maxy': m['maxy']})
+            else:
+                prev = s_clusters[-1]
+                overlap = min(prev['maxx'], m['maxx']) - max(prev['minx'], m['minx'])
+                contained = (m['minx'] >= prev['minx'] - 0.02 * core_h and m['maxx'] <= prev['maxx'] + 0.02 * core_h)
+                if contained or overlap >= 0.32 * min(prev['w'], max(0.05, m['w'])):
+                    prev['indices'].append(idx_p)
+                    prev['minx'] = min(prev['minx'], m['minx'])
+                    prev['maxx'] = max(prev['maxx'], m['maxx'])
+                    prev['miny'] = min(prev['miny'], m['miny'])
+                    prev['maxy'] = max(prev['maxy'], m['maxy'])
+                    prev['w'] = max(0.05, prev['maxx'] - prev['minx'])
+                else:
+                    s_clusters.append({'indices': [idx_p], 'minx': m['minx'], 'maxx': m['maxx'], 'w': max(0.05, m['w']), 'miny': m['miny'], 'maxy': m['maxy']})
+        comp_slants = []
+        for cl in s_clusters:
+            if cl['maxy'] - cl['miny'] >= 0.30 * core_h:
+                d_sl = _digit_component_slant([positions[i] for i in cl['indices']])
+                comp_slants.append(d_sl)
+                if abs(d_sl) > 0.16:
+                    slant_pen += (abs(d_sl) - 0.16) * 4.5
+        if len(comp_slants) >= 2:
+            spread = max(comp_slants) - min(comp_slants)
+            if spread > 0.24:
+                slant_pen += (spread - 0.24) * 3.0
+
+        if len(tgt_stripped) == 1:
+            asp = raw_w / raw_h
+            miny_s = min(p[1] for p in pts)
+            maxy_s = max(p[1] for p in pts)
+            if tgt_stripped == '1' and asp > 0.52:
+                slant_pen += (asp - 0.52) * 3.5
+            elif tgt_stripped == '2':
+                bot_xs_2 = [p[0] for p in pts if p[1] >= maxy_s - 0.22 * raw_h]
+                mid_xs_2 = [p[0] for p in pts if miny_s + 0.25 * raw_h <= p[1] <= miny_s + 0.55 * raw_h]
+                if (not bot_xs_2 or (max(bot_xs_2) - min(bot_xs_2)) < 0.42 * raw_w) or (
+                    not mid_xs_2 or statistics.mean(mid_xs_2) < minx + 0.42 * raw_w
+                ):
+                    slant_pen += 0.9
+            elif tgt_stripped == '5':
+                top_xs_5 = [p[0] for p in pts if p[1] <= miny_s + 0.24 * raw_h]
+                if not top_xs_5 or (max(top_xs_5) - min(top_xs_5)) < 0.38 * raw_w or max(top_xs_5) < minx + 0.56 * raw_w:
+                    slant_pen += 0.9
+            elif tgt_stripped == '7':
+                tallest_7 = max(positions, key=lambda st: max(p[1] for p in st) - min(p[1] for p in st))
+                rightmost_7 = max(tallest_7, key=lambda p: p[0])
+                if rightmost_7[1] > miny_s + 0.32 * raw_h:
+                    slant_pen += 0.9
+            elif tgt_stripped == '8':
+                mid_y = 0.5 * (miny_s + maxy_s)
+                top_pts = [p for p in pts if p[1] <= mid_y]
+                bot_pts = [p for p in pts if p[1] >= mid_y]
+                if top_pts and bot_pts:
+                    misalign = abs(statistics.mean(p[0] for p in top_pts) - statistics.mean(p[0] for p in bot_pts)) / raw_h
+                    if misalign > 0.18:
+                        slant_pen += (misalign - 0.18) * 5.0
+                    w_top = max(0.05, max(p[0] for p in top_pts) - min(p[0] for p in top_pts))
+                    w_bot = max(0.05, max(p[0] for p in bot_pts) - min(p[0] for p in bot_pts))
+                    lobe_ratio = w_top / w_bot
+                    if lobe_ratio < 0.48:
+                        slant_pen += (0.48 - lobe_ratio) * 3.0
+                    elif lobe_ratio > 2.05:
+                        slant_pen += (lobe_ratio - 2.05) * 2.0
+            elif tgt_stripped in ('4', '9'):
+                d_sl = _digit_component_slant(positions)
+                if abs(d_sl) > 0.15:
+                    slant_pen += (abs(d_sl) - 0.15) * 4.5
+                if asp > 0.92:
+                    slant_pen += (asp - 0.92) * 3.0
+                elif asp < 0.26:
+                    slant_pen += (0.26 - asp) * 3.0
+                if tgt_stripped == '4':
+                    has_tl = any(p[0] <= minx + 0.38 * raw_w and p[1] <= miny_s + 0.28 * raw_h for p in pts)
+                    has_ll = any(p[0] <= minx + 0.32 * raw_w and p[1] >= maxy_s - 0.25 * raw_h for p in pts)
+                    if not has_tl or has_ll:
+                        slant_pen += 0.9
+
+    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen + collision_pen + upright_pen + slant_pen)
+
+
+_GLYPH_2 = [[(0.12, 0.22), (0.32, 0.04), (0.68, 0.04), (0.88, 0.22), (0.82, 0.44), (0.12, 0.96), (0.90, 0.96)]]
+_GLYPH_5 = [[(0.84, 0.06), (0.18, 0.06), (0.14, 0.44), (0.64, 0.40), (0.88, 0.58), (0.84, 0.84), (0.54, 0.96), (0.14, 0.90)]]
+
+
+def render_digit_in_context(rows, pad: int = 16, img_h: int = 48, stroke_w: int = 3):
+    """Render an isolated digit flanked by canonical '2' and '5' to eliminate 4:1 PARSeq stretch bias."""
+    from PIL import Image, ImageDraw
+
+    positions = _decode_clean_polylines(rows)
+    pts = [p for st in positions for p in st]
+    if not pts:
+        return None
+    minx, maxx = min(p[0] for p in pts), max(p[0] for p in pts)
+    miny, maxy = min(p[1] for p in pts), max(p[1] for p in pts)
+    raw_h = max(maxy - miny, 0.5)
+    raw_w = max(maxx - minx, 0.20)
+    flank_w = 0.54 * raw_h
+    gap = 0.34 * raw_h
+    tot_w = flank_w + gap + raw_w + gap + flank_w
+    scale = (img_h - 14) / raw_h
+    w = max(int(round(tot_w * scale)) + 2 * pad, img_h)
+    img = Image.new('RGB', (w, img_h), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    oy = (img_h - raw_h * scale) * 0.5
+    r = stroke_w * 0.5
+
+    def _draw_norm(glyph, x_left):
+        for st in glyph:
+            spts = [((x_left + gx * flank_w) * scale + pad, (gy * raw_h) * scale + oy) for gx, gy in st]
+            for i in range(1, len(spts)):
+                draw.line([spts[i - 1], spts[i]], fill=(0, 0, 0), width=stroke_w)
+
+    _draw_norm(_GLYPH_2, 0.0)
+    x_off = flank_w + gap
+    for st in positions:
+        spts = [((px - minx + x_off) * scale + pad, (py - miny) * scale + oy) for px, py in st]
+        for i, (cx, cy) in enumerate(spts):
+            draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(0, 0, 0))
+            if i > 0:
+                draw.line([spts[i - 1], spts[i]], fill=(0, 0, 0), width=stroke_w)
+    _draw_norm(_GLYPH_5, flank_w + gap + raw_w + gap)
+    return img
 
 
 def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int = 3):
@@ -311,10 +462,12 @@ class WordVerifier:
         import numpy as np
         from PIL import Image
 
+        tgt_str = target.strip()
+        is_single_digit = len(tgt_str) == 1 and tgt_str.isdigit()
         imgs = []
         valid_indices = []
         for idx, rows in enumerate(rows_list):
-            img = render_strokes_for_ocr(rows)
+            img = render_digit_in_context(rows) if is_single_digit else render_strokes_for_ocr(rows)
             if img is not None:
                 imgs.append(img)
                 valid_indices.append(idx)
@@ -345,7 +498,67 @@ class WordVerifier:
             probs = logits.softmax(-1)
             preds, confs = self.model.tokenizer.decode(probs)
 
-        tgt_str = target.strip()
+        if is_single_digit:
+            nar_preds = list(preds)
+            if inner is not None and hasattr(inner, 'decode_ar'):
+                try:
+                    inner.decode_ar = False
+                    inner.refine_iters = 0
+                    with self.torch.inference_mode():
+                        nar_probs = self.model(batch).softmax(-1)
+                        nar_preds, _ = self.model.tokenizer.decode(nar_probs)
+                finally:
+                    inner.decode_ar = True
+                    inner.refine_iters = 1
+
+            conf_thresh = 0.80 if tgt_str in ('1', '4', '8', '9') else 0.78
+            for idx, pred_str, nar_str, conf_tensor in zip(valid_indices, preds, nar_preds, confs):
+                c_list = conf_tensor.tolist()
+                ap = pred_str.strip()
+                np_str = nar_str.strip()
+                mid_c = float(c_list[1]) if len(c_list) >= 3 else (sum(c_list) / len(c_list) if c_list else 0.0)
+                min_c = min(c_list) if c_list else 0.0
+
+                def _clean_stick_one(rows_cand) -> bool:
+                    pos = _decode_clean_polylines(rows_cand)
+                    if len(pos) != 1:
+                        return False
+                    pts_c = pos[0]
+                    xs_c = [p[0] for p in pts_c]
+                    ys_c = [p[1] for p in pts_c]
+                    w_c = max(xs_c) - min(xs_c)
+                    h_c = max(ys_c) - min(ys_c)
+                    if h_c < 0.8:
+                        return False
+                    return (w_c / h_c <= 0.28) and (abs(_digit_component_slant(pos)) <= 0.15)
+
+                is_stick_1 = (tgt_str == '1') and _clean_stick_one(rows_list[idx])
+                ap_mid = ap[1] if (len(ap) == 3 and ap[0] == '2' and ap[2] == '5') else ''
+                np_mid = np_str[1] if (len(np_str) == 3 and np_str[0] == '2' and np_str[2] == '5') else ''
+                if is_stick_1 and ap_mid in ('|', 'l', 'I'):
+                    ap_mid = '1'
+                if is_stick_1 and np_mid in ('|', 'l', 'I'):
+                    np_mid = '1'
+
+                ar_ok = (ap_mid == tgt_str) and (mid_c >= (0.55 if is_stick_1 else conf_thresh))
+                nar_ok = (np_mid == tgt_str)
+                passed = ar_ok and nar_ok
+                neat = stroke_neatness_score(rows_list[idx], target)
+                sim = 1.0 if ap_mid == tgt_str else 0.0
+                nar_sim = 1.0 if np_mid == tgt_str else 0.0
+                results[idx] = {
+                    'pred': ap_mid or ap,
+                    'mean_conf': mid_c,
+                    'min_conf': min_c,
+                    'passed': passed,
+                    'exact_case': passed,
+                    'edit_sim': sim,
+                    'nar_sim': nar_sim,
+                    'neatness': neat,
+                    'clean_pass': passed and (neat >= -0.60),
+                }
+            return results
+
         is_num_tgt = any(c.isdigit() for c in tgt_str) and all(c in '0123456789.-,' for c in tgt_str)
         is_short_sym_tgt = (
             not is_num_tgt
