@@ -82,6 +82,19 @@
       "norm_label": "stroke"
     },
     {
+      "label": "Jobs",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1120",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": "jobs"
+    },
+    {
       "label": "InvalidInput",
       "file_type": "code",
       "source_file": "backend/schema.py",
@@ -498,19 +511,6 @@
       "norm_label": "builder"
     },
     {
-      "label": "Jobs",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1104",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": "jobs"
-    },
-    {
       "label": "Store",
       "file_type": "code",
       "source_file": "backend/storage.py",
@@ -680,6 +680,32 @@
       "norm_label": "vectorstroke"
     },
     {
+      "label": "SpacedNumbersDataset",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L83",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "spacednumbersdataset"
+    },
+    {
+      "label": "ValDataset",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L169",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_valdataset",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "valdataset"
+    },
+    {
       "label": "EngineUnavailable",
       "file_type": "code",
       "source_file": "backend/neural.py",
@@ -722,13 +748,13 @@
       "label": "WordVerifier",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L448",
+      "source_location": "L455",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_wordverifier",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "wordverifier"
     },
     {
@@ -741,8 +767,44 @@
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "personalstrokepen"
+    },
+    {
+      "label": "exportNotebook()",
+      "file_type": "code",
+      "source_file": "src/exports.ts",
+      "source_location": "L16",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_exports_exportnotebook",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "exportnotebook()"
+    },
+    {
+      "label": "pagePng()",
+      "file_type": "code",
+      "source_file": "src/exports.ts",
+      "source_location": "L5",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_exports_pagepng",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "pagepng()"
+    },
+    {
+      "label": "pageSvg()",
+      "file_type": "code",
+      "source_file": "src/ink.ts",
+      "source_location": "L30",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_ink_pagesvg",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "pagesvg()"
     },
     {
       "label": "paperLines()",
@@ -755,6 +817,18 @@
       "community": 0,
       "community_name": "model.ts",
       "norm_label": "paperlines()"
+    },
+    {
+      "label": "strokePath()",
+      "file_type": "code",
+      "source_file": "src/ink.ts",
+      "source_location": "L3",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_ink_strokepath",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "strokepath()"
     },
     {
       "label": "timelineCount()",
@@ -913,28 +987,100 @@
       "norm_label": "status()"
     },
     {
+      "label": ".cancel()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1158",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_cancel",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".cancel()"
+    },
+    {
+      "label": ".__init__()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1121",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_init",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".__init__()"
+    },
+    {
+      "label": ".run()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1167",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_run",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".run()"
+    },
+    {
+      "label": ".start()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1127",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_start",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".start()"
+    },
+    {
+      "label": ".status()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1153",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_status",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".status()"
+    },
+    {
+      "label": ".update()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1164",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_jobs_update",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".update()"
+    },
+    {
+      "label": "regenerate_block()",
+      "file_type": "code",
+      "source_file": "backend/generation.py",
+      "source_location": "L1082",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_generation_regenerate_block",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": "regenerate_block()"
+    },
+    {
       "label": "slate_document()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L1191",
+      "source_location": "L1207",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_slate_document",
       "community": 1,
       "community_name": "InvalidInput",
       "norm_label": "slate_document()"
-    },
-    {
-      "label": "available()",
-      "file_type": "code",
-      "source_file": "backend/neural.py",
-      "source_location": "L22",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_neural_available",
-      "community": 1,
-      "community_name": "InvalidInput",
-      "norm_label": "available()"
     },
     {
       "label": "expression()",
@@ -1213,6 +1359,18 @@
       "norm_label": ".dispatch()"
     },
     {
+      "label": ".__init__()",
+      "file_type": "code",
+      "source_file": "backend/service.py",
+      "source_location": "L28",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_service_service_init",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".__init__()"
+    },
+    {
       "label": ".pair()",
       "file_type": "code",
       "source_file": "backend/service.py",
@@ -1319,6 +1477,30 @@
       "community": 1,
       "community_name": "InvalidInput",
       "norm_label": ".test_readiness_does_not_accept_unverified_model_files()"
+    },
+    {
+      "label": ".test_schema_rejects_invalid_positions_and_duplicate_blocks()",
+      "file_type": "code",
+      "source_file": "tests/test_workflows.py",
+      "source_location": "L314",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_workflows_trustboundarytests_test_schema_rejects_invalid_positions_and_duplicate_blocks",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".test_schema_rejects_invalid_positions_and_duplicate_blocks()"
+    },
+    {
+      "label": ".setUp()",
+      "file_type": "code",
+      "source_file": "tests/test_workflows.py",
+      "source_location": "L35",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_workflows_workflowtests_setup",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": ".setup()"
     },
     {
       "label": ".test_colab_bundle_download_and_profile_settings_patch()",
@@ -3376,7 +3558,7 @@
       "label": ".build()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L1038",
+      "source_location": "L1054",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_build",
@@ -3400,7 +3582,7 @@
       "label": ".diagram()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L795",
+      "source_location": "L811",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_diagram",
@@ -3436,7 +3618,7 @@
       "label": ".equation()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L660",
+      "source_location": "L676",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_equation",
@@ -3448,7 +3630,7 @@
       "label": ".glyph()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L525",
+      "source_location": "L541",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_glyph",
@@ -3472,7 +3654,7 @@
       "label": ".neural()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L521",
+      "source_location": "L537",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_neural",
@@ -3508,7 +3690,7 @@
       "label": ".paragraph()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L629",
+      "source_location": "L645",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_paragraph",
@@ -3520,7 +3702,7 @@
       "label": ".plot()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L720",
+      "source_location": "L736",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_plot",
@@ -3532,7 +3714,7 @@
       "label": ".table()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L850",
+      "source_location": "L866",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_table",
@@ -3544,7 +3726,7 @@
       "label": ".tree()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L936",
+      "source_location": "L952",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_tree",
@@ -3556,7 +3738,7 @@
       "label": ".write_run()",
       "file_type": "code",
       "source_file": "backend/generation.py",
-      "source_location": "L550",
+      "source_location": "L566",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_generation_builder_write_run",
@@ -3565,88 +3747,16 @@
       "norm_label": ".write_run()"
     },
     {
-      "label": ".cancel()",
+      "label": "stroke_neatness_score()",
       "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1142",
+      "source_file": "backend/ocr_verifier.py",
+      "source_location": "L124",
       "_callable": true,
       "_origin": "ast",
-      "id": "backend_generation_jobs_cancel",
+      "id": "backend_ocr_verifier_stroke_neatness_score",
       "community": 4,
       "community_name": "Builder",
-      "norm_label": ".cancel()"
-    },
-    {
-      "label": ".__init__()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1105",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs_init",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".__init__()"
-    },
-    {
-      "label": ".run()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1151",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs_run",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".run()"
-    },
-    {
-      "label": ".start()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1111",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs_start",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".start()"
-    },
-    {
-      "label": ".status()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1137",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs_status",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".status()"
-    },
-    {
-      "label": ".update()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1148",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_jobs_update",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".update()"
-    },
-    {
-      "label": "regenerate_block()",
-      "file_type": "code",
-      "source_file": "backend/generation.py",
-      "source_location": "L1066",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_generation_regenerate_block",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": "regenerate_block()"
+      "norm_label": "stroke_neatness_score()"
     },
     {
       "label": "._split_point()",
@@ -3671,18 +3781,6 @@
       "community": 4,
       "community_name": "Builder",
       "norm_label": "page_spec()"
-    },
-    {
-      "label": ".__init__()",
-      "file_type": "code",
-      "source_file": "backend/service.py",
-      "source_location": "L28",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_service_service_init",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".__init__()"
     },
     {
       "label": ".get()",
@@ -3793,30 +3891,6 @@
       "norm_label": ".test_glyph_uniform_scaling_and_equation_centering()"
     },
     {
-      "label": ".test_match_target_accepts_exact_and_ambiguous_case_pairs()",
-      "file_type": "code",
-      "source_file": "tests/test_ocr_and_alignment.py",
-      "source_location": "L51",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_match_target_accepts_exact_and_ambiguous_case_pairs",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".test_match_target_accepts_exact_and_ambiguous_case_pairs()"
-    },
-    {
-      "label": ".test_match_target_rejects_typos_and_case_mismatches()",
-      "file_type": "code",
-      "source_file": "tests/test_ocr_and_alignment.py",
-      "source_location": "L28",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_match_target_rejects_typos_and_case_mismatches",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".test_match_target_rejects_typos_and_case_mismatches()"
-    },
-    {
       "label": ".test_neatness_penalizes_collisions_crushed_2char_and_squat_j()",
       "file_type": "code",
       "source_file": "tests/test_ocr_and_alignment.py",
@@ -3853,6 +3927,18 @@
       "norm_label": ".test_neatness_penalizes_slanted_lopsided_digits_preserving_natural_variance()"
     },
     {
+      "label": ".test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing()",
+      "file_type": "code",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L551",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing",
+      "community": 4,
+      "community_name": "Builder",
+      "norm_label": ".test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing()"
+    },
+    {
       "label": ".test_numeric_neatness_penalizes_mismatched_digit_heights()",
       "file_type": "code",
       "source_file": "tests/test_ocr_and_alignment.py",
@@ -3865,6 +3951,18 @@
       "norm_label": ".test_numeric_neatness_penalizes_mismatched_digit_heights()"
     },
     {
+      "label": ".test_numeric_step_length_scales_for_complex_multidigit_numbers()",
+      "file_type": "code",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L601",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_numeric_step_length_scales_for_complex_multidigit_numbers",
+      "community": 4,
+      "community_name": "Builder",
+      "norm_label": ".test_numeric_step_length_scales_for_complex_multidigit_numbers()"
+    },
+    {
       "label": ".test_pass2a_repairs_floating_and_sinking_non_descenders_only()",
       "file_type": "code",
       "source_file": "tests/test_ocr_and_alignment.py",
@@ -3875,6 +3973,18 @@
       "community": 4,
       "community_name": "Builder",
       "norm_label": ".test_pass2a_repairs_floating_and_sinking_non_descenders_only()"
+    },
+    {
+      "label": ".test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits()",
+      "file_type": "code",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L568",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
+      "community": 4,
+      "community_name": "Builder",
+      "norm_label": ".test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits()"
     },
     {
       "label": ".test_pass2b_compresses_internal_canyon_gaps()",
@@ -4033,18 +4143,6 @@
       "norm_label": "graph_spec()"
     },
     {
-      "label": ".test_schema_rejects_invalid_positions_and_duplicate_blocks()",
-      "file_type": "code",
-      "source_file": "tests/test_workflows.py",
-      "source_location": "L314",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "tests_test_workflows_trustboundarytests_test_schema_rejects_invalid_positions_and_duplicate_blocks",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".test_schema_rejects_invalid_positions_and_duplicate_blocks()"
-    },
-    {
       "label": ".finished()",
       "file_type": "code",
       "source_file": "tests/test_workflows.py",
@@ -4055,18 +4153,6 @@
       "community": 4,
       "community_name": "Builder",
       "norm_label": ".finished()"
-    },
-    {
-      "label": ".setUp()",
-      "file_type": "code",
-      "source_file": "tests/test_workflows.py",
-      "source_location": "L35",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "tests_test_workflows_workflowtests_setup",
-      "community": 4,
-      "community_name": "Builder",
-      "norm_label": ".setup()"
     },
     {
       "label": ".tearDown()",
@@ -4285,6 +4371,18 @@
       "norm_label": "api()"
     },
     {
+      "label": "download()",
+      "file_type": "code",
+      "source_file": "src/api.ts",
+      "source_location": "L10",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_api_download",
+      "community": 40,
+      "community_name": "App",
+      "norm_label": "download()"
+    },
+    {
       "label": "fileData()",
       "file_type": "code",
       "source_file": "src/api.ts",
@@ -4295,6 +4393,18 @@
       "community": 40,
       "community_name": "App",
       "norm_label": "filedata()"
+    },
+    {
+      "label": "saveBlob()",
+      "file_type": "code",
+      "source_file": "src/api.ts",
+      "source_location": "L16",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_api_saveblob",
+      "community": 40,
+      "community_name": "App",
+      "norm_label": "saveblob()"
     },
     {
       "label": "App()",
@@ -4331,6 +4441,18 @@
       "community": 40,
       "community_name": "App",
       "norm_label": "createprofile()"
+    },
+    {
+      "label": "exportPage()",
+      "file_type": "code",
+      "source_file": "src/App.tsx",
+      "source_location": "L152",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "src_app_app_exportpage",
+      "community": 40,
+      "community_name": "App",
+      "norm_label": "exportpage()"
     },
     {
       "label": "openNotebook()",
@@ -4489,88 +4611,232 @@
       "norm_label": "samplecubic()"
     },
     {
-      "label": "download()",
+      "label": "collate_batch()",
       "file_type": "code",
-      "source_file": "src/api.ts",
-      "source_location": "L10",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L183",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_api_download",
+      "id": "scripts_train_personal_writer_v11_collate_batch",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "download()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "collate_batch()"
     },
     {
-      "label": "saveBlob()",
+      "label": "decode_and_render_sheet()",
       "file_type": "code",
-      "source_file": "src/api.ts",
-      "source_location": "L16",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L270",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_api_saveblob",
+      "id": "scripts_train_personal_writer_v11_decode_and_render_sheet",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "saveblob()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "decode_and_render_sheet()"
     },
     {
-      "label": "exportPage()",
+      "label": "filter_leading_speck()",
       "file_type": "code",
-      "source_file": "src/App.tsx",
-      "source_location": "L152",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L261",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_app_app_exportpage",
+      "id": "scripts_train_personal_writer_v11_filter_leading_speck",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "exportpage()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "filter_leading_speck()"
     },
     {
-      "label": "exportNotebook()",
+      "label": "generate_cfg()",
       "file_type": "code",
-      "source_file": "src/exports.ts",
-      "source_location": "L16",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L225",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_exports_exportnotebook",
+      "id": "scripts_train_personal_writer_v11_generate_cfg",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "exportnotebook()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "generate_cfg()"
     },
     {
-      "label": "pagePng()",
+      "label": "is_attn()",
       "file_type": "code",
-      "source_file": "src/exports.ts",
-      "source_location": "L5",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L313",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_exports_pagepng",
+      "id": "scripts_train_personal_writer_v11_is_attn",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "pagepng()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "is_attn()"
     },
     {
-      "label": "pageSvg()",
+      "label": "is_emb()",
       "file_type": "code",
-      "source_file": "src/ink.ts",
-      "source_location": "L30",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L309",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_ink_pagesvg",
+      "id": "scripts_train_personal_writer_v11_is_emb",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "pagesvg()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "is_emb()"
     },
     {
-      "label": "strokePath()",
+      "label": "_is_pure_number()",
       "file_type": "code",
-      "source_file": "src/ink.ts",
-      "source_location": "L3",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L64",
       "_callable": true,
       "_origin": "ast",
-      "id": "src_ink_strokepath",
+      "id": "scripts_train_personal_writer_v11_is_pure_number",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "strokepath()"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "_is_pure_number()"
+    },
+    {
+      "label": "main()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L317",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_main",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "main()"
+    },
+    {
+      "label": "_numeric_step_length()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L68",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_numeric_step_length",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "_numeric_step_length()"
+    },
+    {
+      "label": "prep_style_tensors()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L202",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_prep_style_tensors",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "prep_style_tensors()"
+    },
+    {
+      "label": "set_seed()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L56",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_set_seed",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "set_seed()"
+    },
+    {
+      "label": "._augment()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L131",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset_augment",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "._augment()"
+    },
+    {
+      "label": ".__getitem__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L148",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset_getitem",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__getitem__()"
+    },
+    {
+      "label": ".__init__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L84",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset_init",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__init__()"
+    },
+    {
+      "label": ".__len__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L108",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset_len",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__len__()"
+    },
+    {
+      "label": "._stitch_words()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L111",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_spacednumbersdataset_stitch_words",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "._stitch_words()"
+    },
+    {
+      "label": ".__getitem__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L176",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_valdataset_getitem",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__getitem__()"
+    },
+    {
+      "label": ".__init__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L170",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_valdataset_init",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__init__()"
+    },
+    {
+      "label": ".__len__()",
+      "file_type": "code",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L173",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_valdataset_len",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": ".__len__()"
     },
     {
       "label": "._run_pen()",
@@ -4583,6 +4849,18 @@
       "community": 5,
       "community_name": "neural.py",
       "norm_label": "._run_pen()"
+    },
+    {
+      "label": "available()",
+      "file_type": "code",
+      "source_file": "backend/neural.py",
+      "source_location": "L22",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_neural_available",
+      "community": 5,
+      "community_name": "neural.py",
+      "norm_label": "available()"
     },
     {
       "label": "build_writer()",
@@ -4977,19 +5255,19 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_decode_clean_polylines",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_decode_clean_polylines()"
     },
     {
       "label": "_default_hub_dir()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L435",
+      "source_location": "L442",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_default_hub_dir",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_default_hub_dir()"
     },
     {
@@ -5001,7 +5279,7 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_digit_component_slant",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_digit_component_slant()"
     },
     {
@@ -5013,19 +5291,19 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_edit_distance",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_edit_distance()"
     },
     {
       "label": "get_verifier()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L631",
+      "source_location": "L638",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_get_verifier",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "get_verifier()"
     },
     {
@@ -5037,7 +5315,7 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_is_available",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "is_available()"
     },
     {
@@ -5049,67 +5327,55 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_match_target",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "match_target()"
     },
     {
       "label": "render_digit_in_context()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L367",
+      "source_location": "L374",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_render_digit_in_context",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "render_digit_in_context()"
     },
     {
       "label": "render_strokes_for_ocr()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L407",
+      "source_location": "L414",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_render_strokes_for_ocr",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "render_strokes_for_ocr()"
-    },
-    {
-      "label": "stroke_neatness_score()",
-      "file_type": "code",
-      "source_file": "backend/ocr_verifier.py",
-      "source_location": "L124",
-      "_callable": true,
-      "_origin": "ast",
-      "id": "backend_ocr_verifier_stroke_neatness_score",
-      "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
-      "norm_label": "stroke_neatness_score()"
     },
     {
       "label": ".__init__()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L451",
+      "source_location": "L458",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_wordverifier_init",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": ".__init__()"
     },
     {
       "label": ".verify_batch()",
       "file_type": "code",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L461",
+      "source_location": "L468",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_ocr_verifier_wordverifier_verify_batch",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": ".verify_batch()"
     },
     {
@@ -5121,19 +5387,31 @@
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_decode_polylines",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "._decode_polylines()"
+    },
+    {
+      "label": "._numeric_step_length()",
+      "file_type": "code",
+      "source_file": "backend/personal_pen.py",
+      "source_location": "L193",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "backend_personal_pen_personalstrokepen_numeric_step_length",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "._numeric_step_length()"
     },
     {
       "label": "._sample_batch()",
       "file_type": "code",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L192",
+      "source_location": "L207",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_sample_batch",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "._sample_batch()"
     },
     {
@@ -5145,7 +5423,7 @@
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_stitch_subwords",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "._stitch_subwords()"
     },
     {
@@ -5157,31 +5435,31 @@
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_strip_leading_dot_rows",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "._strip_leading_dot_rows()"
     },
     {
       "label": ".write()",
       "file_type": "code",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L582",
+      "source_location": "L606",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_write",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": ".write()"
     },
     {
       "label": "._write_luhman()",
       "file_type": "code",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L260",
+      "source_location": "L278",
       "_callable": true,
       "_origin": "ast",
       "id": "backend_personal_pen_personalstrokepen_write_luhman",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "._write_luhman()"
     },
     {
@@ -5193,7 +5471,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_harvest_v10_digits",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_harvest_v10_digits()"
     },
     {
@@ -5205,7 +5483,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5217,7 +5495,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_passes_v10_digit_geometry",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_passes_v10_digit_geometry()"
     },
     {
@@ -5229,7 +5507,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_prune_digit_outliers",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_prune_digit_outliers()"
     },
     {
@@ -5241,7 +5519,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_raster_vec_28",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_raster_vec_28()"
     },
     {
@@ -5253,8 +5531,32 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_render_v10_digits_qa",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_v10_digits_qa()"
+    },
+    {
+      "label": "_compose_v11_token()",
+      "file_type": "code",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L27",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "_compose_v11_token()"
+    },
+    {
+      "label": "main()",
+      "file_type": "code",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L77",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset_main",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "main()"
     },
     {
       "label": "main()",
@@ -5265,7 +5567,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5277,7 +5579,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset_passes_clean_filter",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_passes_clean_filter()"
     },
     {
@@ -5289,7 +5591,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset_render_qa_grid",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_qa_grid()"
     },
     {
@@ -5301,7 +5603,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset_extract_candidate_tokens",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_extract_candidate_tokens()"
     },
     {
@@ -5313,7 +5615,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5325,7 +5627,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset_render_rare_qa",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_rare_qa()"
     },
     {
@@ -5337,7 +5639,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_compose_number",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_compose_number()"
     },
     {
@@ -5349,7 +5651,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_extract_single_digits_and_dots",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_extract_single_digits_and_dots()"
     },
     {
@@ -5361,7 +5663,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5373,7 +5675,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_render_qa",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_qa()"
     },
     {
@@ -5385,7 +5687,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_compose_token",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_compose_token()"
     },
     {
@@ -5397,7 +5699,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_extract_and_fix_arrows",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_extract_and_fix_arrows()"
     },
     {
@@ -5409,7 +5711,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_harvest_clean_glyphs",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_harvest_clean_glyphs()"
     },
     {
@@ -5421,7 +5723,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_is_pure_number",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_is_pure_number()"
     },
     {
@@ -5433,7 +5735,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5445,7 +5747,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_measure_seq",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_measure_seq()"
     },
     {
@@ -5457,7 +5759,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_passes_glyph_geometry",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_passes_glyph_geometry()"
     },
     {
@@ -5469,7 +5771,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_render_qa_sheet",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_qa_sheet()"
     },
     {
@@ -5481,7 +5783,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_rescale_seq_height",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_rescale_seq_height()"
     },
     {
@@ -5493,7 +5795,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_verify_v8_candidates",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_verify_v8_candidates()"
     },
     {
@@ -5505,7 +5807,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_compose_v9_token",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_compose_v9_token()"
     },
     {
@@ -5517,7 +5819,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_harvest_v9_digits",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_harvest_v9_digits()"
     },
     {
@@ -5529,7 +5831,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_has_enclosing_circle",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_has_enclosing_circle()"
     },
     {
@@ -5541,7 +5843,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5553,7 +5855,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_passes_v9_digit_geometry",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_passes_v9_digit_geometry()"
     },
     {
@@ -5565,7 +5867,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_render_single_digits_qa",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_render_single_digits_qa()"
     },
     {
@@ -5577,7 +5879,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_soft_deskew_digit",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_soft_deskew_digit()"
     },
     {
@@ -5589,7 +5891,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_align_tokens_to_strokes",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "align_tokens_to_strokes()"
     },
     {
@@ -5601,7 +5903,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_best_known_match",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "best_known_match()"
     },
     {
@@ -5613,7 +5915,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_cluster_strokes_by_gap",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "cluster_strokes_by_gap()"
     },
     {
@@ -5625,7 +5927,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_decode_luhman_sequence",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "decode_luhman_sequence()"
     },
     {
@@ -5637,7 +5939,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_encode_luhman_sequence",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "encode_luhman_sequence()"
     },
     {
@@ -5649,7 +5951,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_is_clean_line",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "is_clean_line()"
     },
     {
@@ -5661,7 +5963,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_level_raw_strokes",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "level_raw_strokes()"
     },
     {
@@ -5673,7 +5975,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_load_known_labels",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "load_known_labels()"
     },
     {
@@ -5685,7 +5987,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_main",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "main()"
     },
     {
@@ -5697,7 +5999,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_normalize_text",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "normalize_text()"
     },
     {
@@ -5709,7 +6011,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rdp",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "_rdp()"
     },
     {
@@ -5721,7 +6023,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_render_contact_sheet",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "render_contact_sheet()"
     },
     {
@@ -5733,7 +6035,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_resample_stroke",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "resample_stroke()"
     },
     {
@@ -5745,8 +6047,32 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_strip_leading_artifacts",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "strip_leading_artifacts()"
+    },
+    {
+      "label": ".test_match_target_accepts_exact_and_ambiguous_case_pairs()",
+      "file_type": "code",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L51",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_match_target_accepts_exact_and_ambiguous_case_pairs",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": ".test_match_target_accepts_exact_and_ambiguous_case_pairs()"
+    },
+    {
+      "label": ".test_match_target_rejects_typos_and_case_mismatches()",
+      "file_type": "code",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L28",
+      "_callable": true,
+      "_origin": "ast",
+      "id": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_match_target_rejects_typos_and_case_mismatches",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": ".test_match_target_rejects_typos_and_case_mismatches()"
     },
     {
       "label": "arc()",
@@ -5965,6 +6291,17 @@
       "norm_label": "symbol_paths()"
     },
     {
+      "label": "exports.ts",
+      "file_type": "code",
+      "source_file": "src/exports.ts",
+      "source_location": "L1",
+      "_origin": "ast",
+      "id": "src_exports",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "exports.ts"
+    },
+    {
       "label": "ink.ts",
       "file_type": "code",
       "source_file": "src/ink.ts",
@@ -6007,6 +6344,17 @@
       "community": 0,
       "community_name": "model.ts",
       "norm_label": "notebookpreview.tsx"
+    },
+    {
+      "label": "Ink",
+      "file_type": "code",
+      "source_file": "src/NotebookPreview.tsx",
+      "source_location": "L5",
+      "_origin": "ast",
+      "id": "src_notebookpreview_ink",
+      "community": 0,
+      "community_name": "model.ts",
+      "norm_label": "ink"
     },
     {
       "label": "ink.test.ts",
@@ -6260,6 +6608,17 @@
       "community": 1,
       "community_name": "InvalidInput",
       "norm_label": "local vision/chat composition into a reviewed scene, with explicit direct..."
+    },
+    {
+      "label": "Replace one allocated block, preserving every other stored stroke exactly.",
+      "file_type": "rationale",
+      "source_file": "backend/generation.py",
+      "source_location": "L1083",
+      "_origin": "ast",
+      "id": "backend_generation_rationale_1083",
+      "community": 1,
+      "community_name": "InvalidInput",
+      "norm_label": "replace one allocated block, preserving every other stored stroke exactly."
     },
     {
       "label": "A bounded expression evaluator. Model-generated source code is never executed.",
@@ -8155,15 +8514,15 @@
       "norm_label": "test_ocr_and_alignment.py"
     },
     {
-      "label": "Replace one allocated block, preserving every other stored stroke exactly.",
+      "label": "Return geometric neatness score (0 is ideal, negative penalizes\u2026",
       "file_type": "rationale",
-      "source_file": "backend/generation.py",
-      "source_location": "L1067",
+      "source_file": "backend/ocr_verifier.py",
+      "source_location": "L125",
       "_origin": "ast",
-      "id": "backend_generation_rationale_1067",
+      "id": "backend_ocr_verifier_rationale_125",
       "community": 4,
       "community_name": "Builder",
-      "norm_label": "replace one allocated block, preserving every other stored stroke exactly."
+      "norm_label": "return geometric neatness score (0 is ideal, negative penalizes..."
     },
     {
       "label": "Unit tests for PARSeq OCR matching, subword stitching, and descender-aware\u2026",
@@ -8175,6 +8534,17 @@
       "community": 4,
       "community_name": "Builder",
       "norm_label": "unit tests for parseq ocr matching, subword stitching, and descender-aware..."
+    },
+    {
+      "label": "api.ts",
+      "file_type": "code",
+      "source_file": "src/api.ts",
+      "source_location": "L1",
+      "_origin": "ast",
+      "id": "src_api",
+      "community": 40,
+      "community_name": "App",
+      "norm_label": "api.ts"
     },
     {
       "label": "App.tsx",
@@ -8243,37 +8613,70 @@
       "norm_label": "drawops"
     },
     {
-      "label": "api.ts",
+      "label": "train_personal_writer_v11.py",
       "file_type": "code",
-      "source_file": "src/api.ts",
+      "source_file": "scripts/train_personal_writer_v11.py",
       "source_location": "L1",
       "_origin": "ast",
-      "id": "src_api",
+      "id": "scripts_train_personal_writer_v11",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "api.ts"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "train_personal_writer_v11.py"
     },
     {
-      "label": "exports.ts",
+      "label": "Dataset",
       "file_type": "code",
-      "source_file": "src/exports.ts",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_py_dataset",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "dataset"
+    },
+    {
+      "label": "inference_mode",
+      "file_type": "code",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_py_inference_mode",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "inference_mode"
+    },
+    {
+      "label": "ndarray",
+      "file_type": "code",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_py_ndarray",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "ndarray"
+    },
+    {
+      "label": "Path",
+      "file_type": "code",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_train_personal_writer_v11_py_path",
+      "community": 43,
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "path"
+    },
+    {
+      "label": "Train V11 personal Luhman Writer warm-started from V10 for airy, unwarped\u2026",
+      "file_type": "rationale",
+      "source_file": "scripts/train_personal_writer_v11.py",
       "source_location": "L1",
       "_origin": "ast",
-      "id": "src_exports",
+      "id": "scripts_train_personal_writer_v11_rationale_1",
       "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "exports.ts"
-    },
-    {
-      "label": "Ink",
-      "file_type": "code",
-      "source_file": "src/NotebookPreview.tsx",
-      "source_location": "L5",
-      "_origin": "ast",
-      "id": "src_notebookpreview_ink",
-      "community": 43,
-      "community_name": "exports.ts",
-      "norm_label": "ink"
+      "community_name": "train_personal_writer_v11.py",
+      "norm_label": "train v11 personal luhman writer warm-started from v10 for airy, unwarped..."
     },
     {
       "label": "generation.py",
@@ -8448,7 +8851,7 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "ocr_verifier.py"
     },
     {
@@ -8459,7 +8862,7 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8470,7 +8873,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v10_clean_digits_dataset.py"
     },
     {
@@ -8481,7 +8884,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_py_ndarray",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "ndarray"
     },
     {
@@ -8492,8 +8895,41 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
+    },
+    {
+      "label": "build_v11_spaced_numbers_dataset.py",
+      "file_type": "code",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L1",
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "build_v11_spaced_numbers_dataset.py"
+    },
+    {
+      "label": "ndarray",
+      "file_type": "code",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset_py_ndarray",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "ndarray"
+    },
+    {
+      "label": "Random",
+      "file_type": "code",
+      "source_file": "",
+      "source_location": "",
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset_py_random",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "random"
     },
     {
       "label": "build_v5_clean_dataset.py",
@@ -8503,7 +8939,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v5_clean_dataset.py"
     },
     {
@@ -8514,7 +8950,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8525,7 +8961,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v6_rich_dataset.py"
     },
     {
@@ -8536,7 +8972,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8547,7 +8983,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v7_numbers_w_dataset.py"
     },
     {
@@ -8558,7 +8994,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_py_ndarray",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "ndarray"
     },
     {
@@ -8569,7 +9005,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8580,7 +9016,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_py_random",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "random"
     },
     {
@@ -8591,7 +9027,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v8_numbers_symbols_dataset.py"
     },
     {
@@ -8602,7 +9038,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_py_ndarray",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "ndarray"
     },
     {
@@ -8613,7 +9049,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8624,7 +9060,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_py_random",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "random"
     },
     {
@@ -8635,7 +9071,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_v9_math_numbers_dataset.py"
     },
     {
@@ -8646,7 +9082,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_py_ndarray",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "ndarray"
     },
     {
@@ -8657,7 +9093,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8668,7 +9104,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_py_random",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "random"
     },
     {
@@ -8679,7 +9115,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build_vector_training_data.py"
     },
     {
@@ -8690,7 +9126,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_py_path",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "path"
     },
     {
@@ -8701,7 +9137,7 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "optional lazy-loaded parseq ocr verifier for closed-loop handwriting rejection..."
     },
     {
@@ -8712,19 +9148,8 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_rationale_108",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "return signed slant (x_top - x_bot) / h in y-down coords (+ = top leans right)."
-    },
-    {
-      "label": "Return geometric neatness score (0 is ideal, negative penalizes\u2026",
-      "file_type": "rationale",
-      "source_file": "backend/ocr_verifier.py",
-      "source_location": "L125",
-      "_origin": "ast",
-      "id": "backend_ocr_verifier_rationale_125",
-      "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
-      "norm_label": "return geometric neatness score (0 is ideal, negative penalizes..."
     },
     {
       "label": "Return True if optional PARSeq verifier dependencies are importable without\u2026",
@@ -8734,29 +9159,29 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_rationale_14",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "return true if optional parseq verifier dependencies are importable without..."
     },
     {
       "label": "Render an isolated digit flanked by canonical '2' and '5' to eliminate 4:1\u2026",
       "file_type": "rationale",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L368",
+      "source_location": "L375",
       "_origin": "ast",
-      "id": "backend_ocr_verifier_rationale_368",
+      "id": "backend_ocr_verifier_rationale_375",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "render an isolated digit flanked by canonical '2' and '5' to eliminate 4:1..."
     },
     {
       "label": "Decode (T, 3) [dx, dy, lift] Luhman strokes into a crisp white-background RGB\u2026",
       "file_type": "rationale",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L408",
+      "source_location": "L415",
       "_origin": "ast",
-      "id": "backend_ocr_verifier_rationale_408",
+      "id": "backend_ocr_verifier_rationale_415",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "decode (t, 3) [dx, dy, lift] luhman strokes into a crisp white-background rgb..."
     },
     {
@@ -8767,29 +9192,29 @@
       "_origin": "ast",
       "id": "backend_ocr_verifier_rationale_42",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "check whether ocr prediction matches target with strict typo/digit/case rules...."
     },
     {
       "label": "Batched PARSeq recognizer for verifying synthesized neural word candidates.",
       "file_type": "rationale",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L449",
+      "source_location": "L456",
       "_origin": "ast",
-      "id": "backend_ocr_verifier_rationale_449",
+      "id": "backend_ocr_verifier_rationale_456",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "batched parseq recognizer for verifying synthesized neural word candidates."
     },
     {
       "label": "Return process-wide cached WordVerifier instance.",
       "file_type": "rationale",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L632",
+      "source_location": "L639",
       "_origin": "ast",
-      "id": "backend_ocr_verifier_rationale_632",
+      "id": "backend_ocr_verifier_rationale_639",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "return process-wide cached wordverifier instance."
     },
     {
@@ -8800,7 +9225,7 @@
       "_origin": "ast",
       "id": "backend_personal_pen_rationale_24",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "runs a user's colab-trained personal stroke checkpoint (luhman writer v1 or..."
     },
     {
@@ -8811,7 +9236,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v10 purified math & numbers dataset with strict 0-9 structural gates,..."
     },
     {
@@ -8822,7 +9247,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_rationale_219",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "render a sequence to a centered, blurred 28x28 l2-normalized ink vector for..."
     },
     {
@@ -8833,7 +9258,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_rationale_242",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "keep up to target_cap specimens most consistent with the digit's top-50%..."
     },
     {
@@ -8844,7 +9269,7 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_rationale_266",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "harvest up to 48 clean real digits per class across all bands, then medoid-..."
     },
     {
@@ -8855,8 +9280,19 @@
       "_origin": "ast",
       "id": "scripts_build_v10_clean_digits_dataset_rationale_54",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "strict per-digit structural and slant geometry check for v10."
+    },
+    {
+      "label": "Build V11 airy multi-digit numbers dataset reusing spotless V10 digits with\u2026",
+      "file_type": "rationale",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L1",
+      "_origin": "ast",
+      "id": "scripts_build_v11_spaced_numbers_dataset_rationale_1",
+      "community": 7,
+      "community_name": "PersonalStrokePen",
+      "norm_label": "build v11 airy multi-digit numbers dataset reusing spotless v10 digits with..."
     },
     {
       "label": "Build V5 PARSeq-purified dataset and Colab training bundle.",
@@ -8866,7 +9302,7 @@
       "_origin": "ast",
       "id": "scripts_build_v5_clean_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v5 parseq-purified dataset and colab training bundle."
     },
     {
@@ -8877,7 +9313,7 @@
       "_origin": "ast",
       "id": "scripts_build_v6_rich_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v6 rich dataset by harvesting parseq-verified words & rare capitals..."
     },
     {
@@ -8888,7 +9324,7 @@
       "_origin": "ast",
       "id": "scripts_build_v7_numbers_w_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v7 dataset boosting parseq-verified numbers (0-9, decimals, negatives)..."
     },
     {
@@ -8899,7 +9335,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v8 dataset with clean height-normalized numbers, capitals, physics..."
     },
     {
@@ -8910,7 +9346,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_rationale_108",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "harvest clean un-squashed rightward arrow strokes from raw_bands.jsonl for..."
     },
     {
@@ -8921,7 +9357,7 @@
       "_origin": "ast",
       "id": "scripts_build_v8_numbers_symbols_dataset_rationale_375",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "verify candidates through strict v8 ar + nar parseq + geometric neatness gates."
     },
     {
@@ -8932,7 +9368,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v9 math & numbers dataset with purified 0-9 digits (focus 1, 4, 8, 9),..."
     },
     {
@@ -8943,7 +9379,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_rationale_186",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "partially deskew only overly slanted digits down to +-0.06..0.08, preserving..."
     },
     {
@@ -8954,7 +9390,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_rationale_202",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "harvest clean real digits 0-9 from raw_bands.jsonl gated by band transcription..."
     },
     {
@@ -8965,7 +9401,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_rationale_50",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "reject circled list numbers (e.g. 2, 3, 5, 8) where an outer stroke encloses an..."
     },
     {
@@ -8976,7 +9412,7 @@
       "_origin": "ast",
       "id": "scripts_build_v9_math_numbers_dataset_rationale_69",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "strict structural and slant geometry check per digit 0-9."
     },
     {
@@ -8987,7 +9423,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rationale_1",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "build v3 luhman-calibrated leveled line & full-coverage word-bank datasets."
     },
     {
@@ -8998,7 +9434,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rationale_153",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "encode raw pdf strokes (y-down) into luhman (dx, dy, lift) with upward-positive..."
     },
     {
@@ -9009,7 +9445,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rationale_192",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "align whitespace-separated tokens to horizontal stroke groups when gaps are..."
     },
     {
@@ -9020,7 +9456,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rationale_65",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "strip leading \u21b3 / l-arrow / circled-number ocr artifacts."
     },
     {
@@ -9031,7 +9467,7 @@
       "_origin": "ast",
       "id": "scripts_build_vector_training_data_rationale_86",
       "community": 7,
-      "community_name": "build_v9_math_numbers_dataset.py",
+      "community_name": "PersonalStrokePen",
       "norm_label": "apply theil-sen global slope removal (0.90 * slope) on raw pdf strokes before..."
     },
     {
@@ -9633,7 +10069,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1040",
+      "source_location": "L1056",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9645,7 +10081,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1049",
+      "source_location": "L1065",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9657,7 +10093,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1050",
+      "source_location": "L1066",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9669,7 +10105,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1051",
+      "source_location": "L1067",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9681,7 +10117,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1052",
+      "source_location": "L1068",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9693,7 +10129,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1053",
+      "source_location": "L1069",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9705,7 +10141,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1054",
+      "source_location": "L1070",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_build",
@@ -9729,7 +10165,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L797",
+      "source_location": "L813",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_diagram",
@@ -9741,7 +10177,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L802",
+      "source_location": "L818",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_diagram",
@@ -9753,7 +10189,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L837",
+      "source_location": "L853",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_diagram",
@@ -9765,7 +10201,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L845",
+      "source_location": "L861",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_diagram",
@@ -9813,7 +10249,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L663",
+      "source_location": "L679",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_equation",
@@ -9825,7 +10261,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L688",
+      "source_location": "L704",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_equation",
@@ -9837,7 +10273,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L707",
+      "source_location": "L723",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_equation",
@@ -9849,7 +10285,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L714",
+      "source_location": "L730",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_equation",
@@ -9861,7 +10297,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L717",
+      "source_location": "L733",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_equation",
@@ -9873,7 +10309,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L531",
+      "source_location": "L547",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_glyph",
@@ -9885,7 +10321,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L538",
+      "source_location": "L554",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_glyph",
@@ -9898,7 +10334,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L543",
+      "source_location": "L559",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_glyph",
@@ -9921,7 +10357,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L522",
+      "source_location": "L538",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_neural",
@@ -9969,7 +10405,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L648",
+      "source_location": "L664",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_paragraph",
@@ -9981,7 +10417,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L648",
+      "source_location": "L664",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_paragraph",
@@ -9993,7 +10429,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L655",
+      "source_location": "L671",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_paragraph",
@@ -10005,7 +10441,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L721",
+      "source_location": "L737",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_plot",
@@ -10018,7 +10454,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L722",
+      "source_location": "L738",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_plot",
@@ -10029,7 +10465,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L736",
+      "source_location": "L752",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_plot",
@@ -10041,7 +10477,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L768",
+      "source_location": "L784",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_plot",
@@ -10113,7 +10549,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L901",
+      "source_location": "L917",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_table",
@@ -10125,7 +10561,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L913",
+      "source_location": "L929",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_table",
@@ -10137,7 +10573,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L919",
+      "source_location": "L935",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_table",
@@ -10149,7 +10585,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L958",
+      "source_location": "L974",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_tree",
@@ -10161,7 +10597,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L556",
+      "source_location": "L572",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10174,7 +10610,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L563",
+      "source_location": "L579",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10186,7 +10622,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L564",
+      "source_location": "L580",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10198,7 +10634,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L564",
+      "source_location": "L580",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10209,7 +10645,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L603",
+      "source_location": "L619",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10221,7 +10657,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L619",
+      "source_location": "L635",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder_write_run",
@@ -10233,7 +10669,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1146",
+      "source_location": "L1162",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_cancel",
@@ -10245,7 +10681,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1157",
+      "source_location": "L1173",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_run",
@@ -10258,7 +10694,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L1162",
+      "source_location": "L1178",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_run",
@@ -10269,7 +10705,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1163",
+      "source_location": "L1179",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_run",
@@ -10281,7 +10717,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1166",
+      "source_location": "L1182",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_run",
@@ -10294,7 +10730,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L1112",
+      "source_location": "L1128",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_start",
@@ -10306,7 +10742,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/generation.py",
-      "source_location": "L1115",
+      "source_location": "L1131",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_start",
@@ -10317,7 +10753,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1135",
+      "source_location": "L1151",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs_start",
@@ -10329,7 +10765,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1070",
+      "source_location": "L1086",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_regenerate_block",
@@ -10341,7 +10777,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1080",
+      "source_location": "L1096",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_regenerate_block",
@@ -10677,7 +11113,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L439",
+      "source_location": "L446",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_default_hub_dir",
@@ -10689,7 +11125,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L636",
+      "source_location": "L643",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_get_verifier",
@@ -10713,7 +11149,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L371",
+      "source_location": "L378",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_render_digit_in_context",
@@ -10725,7 +11161,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L411",
+      "source_location": "L418",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_render_strokes_for_ocr",
@@ -10749,7 +11185,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L300",
+      "source_location": "L307",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_stroke_neatness_score",
@@ -10761,7 +11197,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L455",
+      "source_location": "L462",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_init",
@@ -10773,7 +11209,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L455",
+      "source_location": "L462",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_init",
@@ -10785,7 +11221,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L470",
+      "source_location": "L477",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_verify_batch",
@@ -10797,7 +11233,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L470",
+      "source_location": "L477",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_verify_batch",
@@ -10809,7 +11245,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L546",
+      "source_location": "L553",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_verify_batch",
@@ -10821,7 +11257,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L580",
+      "source_location": "L587",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_verify_batch",
@@ -10833,7 +11269,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L623",
+      "source_location": "L630",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier_verify_batch",
@@ -10868,9 +11304,21 @@
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
+      "source_file": "backend/personal_pen.py",
+      "source_location": "L215",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "backend_personal_pen_personalstrokepen_sample_batch",
+      "target": "backend_personal_pen_personalstrokepen_numeric_step_length",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/personal_pen.py",
-      "source_location": "L241",
+      "source_location": "L259",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_sample_batch",
@@ -10905,7 +11353,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L584",
+      "source_location": "L608",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write",
@@ -10918,7 +11366,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/personal_pen.py",
-      "source_location": "L615",
+      "source_location": "L639",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write",
@@ -10930,7 +11378,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "backend/personal_pen.py",
-      "source_location": "L263",
+      "source_location": "L281",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write_luhman",
@@ -10941,7 +11389,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L273",
+      "source_location": "L291",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write_luhman",
@@ -10953,7 +11401,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L276",
+      "source_location": "L294",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write_luhman",
@@ -10965,7 +11413,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L277",
+      "source_location": "L295",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write_luhman",
@@ -10977,7 +11425,7 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L484",
+      "source_location": "L508",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write_luhman",
@@ -12146,6 +12594,102 @@
       "_origin": "ast",
       "source": "scripts_build_v10_clean_digits_dataset_render_v10_digits_qa",
       "target": "scripts_build_vector_training_data_decode_luhman_sequence",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L28",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "scripts_build_v8_numbers_symbols_dataset_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L36",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "scripts_build_v8_numbers_symbols_dataset_measure_seq",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L41",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "scripts_build_v8_numbers_symbols_dataset_rescale_seq_height",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L58",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "backend_personal_pen_personalstrokepen_decode_polylines"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L71",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "backend_personal_pen_personalstrokepen_stitch_subwords"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L102",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_main",
+      "target": "scripts_build_v8_numbers_symbols_dataset_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L238",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_main",
+      "target": "scripts_build_v8_numbers_symbols_dataset_render_qa_sheet",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L86",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_main",
+      "target": "backend_ocr_verifier_get_verifier",
       "confidence_score": 1.0
     },
     {
@@ -14204,6 +14748,198 @@
       "relation": "calls",
       "context": "call",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L283",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_decode_and_render_sheet",
+      "target": "scripts_train_personal_writer_v11_generate_cfg",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L295",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_decode_and_render_sheet",
+      "target": "scripts_train_personal_writer_v11_filter_leading_speck",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L229",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_generate_cfg",
+      "target": "scripts_train_personal_writer_v11_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L230",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_generate_cfg",
+      "target": "scripts_train_personal_writer_v11_numeric_step_length",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L318",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_set_seed",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L322",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L323",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_valdataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L342",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_prep_style_tensors",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L352",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_is_emb",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L353",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_is_attn",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L434",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_py_path",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L503",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_decode_and_render_sheet",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L155",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_getitem",
+      "target": "scripts_train_personal_writer_v11_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L157",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_getitem",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_stitch_words",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L164",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_getitem",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_augment",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L93",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_init",
+      "target": "scripts_train_personal_writer_v11_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/train_personal_writer_v5.py",
       "source_location": "L115",
       "weight": 1.0,
@@ -15861,6 +16597,30 @@
       "context": "call",
       "confidence": "EXTRACTED",
       "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L553",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing",
+      "target": "tests_test_ocr_and_alignment_strokes_to_deltas",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L564",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing",
+      "target": "backend_ocr_verifier_stroke_neatness_score"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/test_ocr_and_alignment.py",
       "source_location": "L194",
       "weight": 1.0,
       "_origin": "ast",
@@ -15879,6 +16639,18 @@
       "_origin": "ast",
       "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_numeric_neatness_penalizes_mismatched_digit_heights",
       "target": "backend_ocr_verifier_stroke_neatness_score"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L602",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_numeric_step_length_scales_for_complex_multidigit_numbers",
+      "target": "backend_personal_pen_personalstrokepen_numeric_step_length"
     },
     {
       "relation": "calls",
@@ -15925,6 +16697,54 @@
       "weight": 1.0,
       "_origin": "ast",
       "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2a_repairs_floating_and_sinking_non_descenders_only",
+      "target": "tests_test_ocr_and_alignment_strokes_to_deltas",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L570",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
+      "target": "backend_storage_store"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L572",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
+      "target": "backend_schema_page_spec"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L573",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
+      "target": "backend_generation_builder"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L577",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
       "target": "tests_test_ocr_and_alignment_strokes_to_deltas",
       "confidence_score": 1.0
     },
@@ -17347,6 +18167,18 @@
     {
       "relation": "references",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L224",
+      "weight": 1.0,
+      "context": "decorator",
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_generate_cfg",
+      "target": "scripts_train_personal_writer_v11_py_inference_mode",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/train_personal_writer_v5.py",
       "source_location": "L180",
       "weight": 1.0,
@@ -18470,6 +19302,102 @@
       "_origin": "ast",
       "source": "scripts_build_v10_clean_digits_dataset",
       "target": "scripts_build_vector_training_data_strip_leading_artifacts",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L15",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "backend_ocr_verifier_get_verifier",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L15",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "backend_ocr_verifier_stroke_neatness_score",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L16",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "backend_personal_pen_personalstrokepen",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L17",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v8_numbers_symbols_dataset_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L17",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v8_numbers_symbols_dataset_measure_seq",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L17",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v8_numbers_symbols_dataset_render_qa_sheet",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L17",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v8_numbers_symbols_dataset_rescale_seq_height",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L3",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v11_spaced_numbers_dataset_py_random",
       "confidence_score": 1.0
     },
     {
@@ -20684,6 +21612,42 @@
       "relation": "imports_from",
       "context": "import",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L15",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "backend_ocr_verifier",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports_from",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L16",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "backend_personal_pen",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports_from",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L17",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v8_numbers_symbols_dataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports_from",
+      "context": "import",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/build_v5_clean_dataset.py",
       "source_location": "L11",
       "weight": 1.0,
@@ -20953,6 +21917,18 @@
       "weight": 1.0,
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10",
+      "target": "backend_neural",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "imports_from",
+      "context": "import",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L26",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
       "target": "backend_neural",
       "confidence_score": 1.0
     },
@@ -21536,6 +22512,18 @@
       "relation": "references",
       "context": "parameter_type",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L27",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "scripts_build_v11_spaced_numbers_dataset_py_random",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "parameter_type",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/build_v5_clean_dataset.py",
       "source_location": "L43",
       "weight": 1.0,
@@ -21782,6 +22770,54 @@
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10_valdataset_init",
       "target": "scripts_train_personal_writer_v10_py_path",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "parameter_type",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L270",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_decode_and_render_sheet",
+      "target": "scripts_train_personal_writer_v11_py_path",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "parameter_type",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L202",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_prep_style_tensors",
+      "target": "scripts_train_personal_writer_v11_py_path",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "parameter_type",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L84",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_init",
+      "target": "scripts_train_personal_writer_v11_py_path",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "parameter_type",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L170",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_valdataset_init",
+      "target": "scripts_train_personal_writer_v11_py_path",
       "confidence_score": 1.0
     },
     {
@@ -22052,6 +23088,18 @@
       "relation": "references",
       "context": "return_type",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L27",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "scripts_build_v11_spaced_numbers_dataset_py_ndarray",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "return_type",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/build_v7_numbers_w_dataset.py",
       "source_location": "L108",
       "weight": 1.0,
@@ -22118,6 +23166,18 @@
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10_cleandigitsdataset_augment",
       "target": "scripts_train_personal_writer_v10_py_ndarray",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "references",
+      "context": "return_type",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L131",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset_augment",
+      "target": "scripts_train_personal_writer_v11_py_ndarray",
       "confidence_score": 1.0
     },
     {
@@ -22493,7 +23553,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1066",
+      "source_location": "L1082",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation",
@@ -22504,7 +23564,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1104",
+      "source_location": "L1120",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation",
@@ -22515,7 +23575,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1191",
+      "source_location": "L1207",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation",
@@ -22889,22 +23949,11 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L367",
+      "source_location": "L374",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier",
       "target": "backend_ocr_verifier_render_digit_in_context",
-      "confidence_score": 1.0
-    },
-    {
-      "relation": "contains",
-      "confidence": "EXTRACTED",
-      "source_file": "backend/ocr_verifier.py",
-      "source_location": "L407",
-      "weight": 1.0,
-      "_origin": "ast",
-      "source": "backend_ocr_verifier",
-      "target": "backend_ocr_verifier_render_strokes_for_ocr",
       "confidence_score": 1.0
     },
     {
@@ -22922,7 +23971,18 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L435",
+      "source_location": "L414",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "backend_ocr_verifier",
+      "target": "backend_ocr_verifier_render_strokes_for_ocr",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "backend/ocr_verifier.py",
+      "source_location": "L442",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier",
@@ -22933,7 +23993,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L448",
+      "source_location": "L455",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier",
@@ -22944,7 +24004,7 @@
       "relation": "contains",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L631",
+      "source_location": "L638",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier",
@@ -23834,6 +24894,28 @@
     {
       "relation": "contains",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L27",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L77",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset",
+      "target": "scripts_build_v11_spaced_numbers_dataset_main",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/build_v5_clean_dataset.py",
       "source_location": "L28",
       "weight": 1.0,
@@ -24709,6 +25791,149 @@
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10",
       "target": "scripts_train_personal_writer_v10_cleandigitsdataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L169",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_valdataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L183",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_collate_batch",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L202",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_prep_style_tensors",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L225",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_generate_cfg",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L261",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_filter_leading_speck",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L270",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_decode_and_render_sheet",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L309",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_is_emb",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L313",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_is_attn",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L317",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_main",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L56",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_set_seed",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L64",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_is_pure_number",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L68",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_numeric_step_length",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "contains",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L83",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset",
       "confidence_score": 1.0
     },
     {
@@ -26637,6 +27862,28 @@
     {
       "relation": "inherits",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L83",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_py_dataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "inherits",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L169",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_valdataset",
+      "target": "scripts_train_personal_writer_v11_py_dataset",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "inherits",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/train_personal_writer_v5.py",
       "source_location": "L49",
       "weight": 1.0,
@@ -26836,7 +28083,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1038",
+      "source_location": "L1054",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26902,7 +28149,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L521",
+      "source_location": "L537",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26913,7 +28160,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L525",
+      "source_location": "L541",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26924,7 +28171,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L550",
+      "source_location": "L566",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26935,7 +28182,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L629",
+      "source_location": "L645",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26946,7 +28193,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L660",
+      "source_location": "L676",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26968,7 +28215,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L720",
+      "source_location": "L736",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26979,7 +28226,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L795",
+      "source_location": "L811",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -26990,7 +28237,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L850",
+      "source_location": "L866",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -27012,7 +28259,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L936",
+      "source_location": "L952",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_builder",
@@ -27023,7 +28270,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1105",
+      "source_location": "L1121",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27034,7 +28281,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1111",
+      "source_location": "L1127",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27045,7 +28292,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1137",
+      "source_location": "L1153",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27056,7 +28303,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1142",
+      "source_location": "L1158",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27067,7 +28314,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1148",
+      "source_location": "L1164",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27078,7 +28325,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1151",
+      "source_location": "L1167",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -27122,7 +28369,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L451",
+      "source_location": "L458",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier",
@@ -27133,7 +28380,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L461",
+      "source_location": "L468",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_ocr_verifier_wordverifier",
@@ -27177,7 +28424,18 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L192",
+      "source_location": "L193",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "backend_personal_pen_personalstrokepen",
+      "target": "backend_personal_pen_personalstrokepen_numeric_step_length",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "backend/personal_pen.py",
+      "source_location": "L207",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen",
@@ -27199,7 +28457,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L260",
+      "source_location": "L278",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen",
@@ -27210,7 +28468,7 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L582",
+      "source_location": "L606",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen",
@@ -27479,6 +28737,94 @@
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10_valdataset",
       "target": "scripts_train_personal_writer_v10_valdataset_getitem",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L108",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_len",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L111",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_stitch_words",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L131",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_augment",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L148",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_getitem",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L84",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_spacednumbersdataset",
+      "target": "scripts_train_personal_writer_v11_spacednumbersdataset_init",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L170",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_valdataset",
+      "target": "scripts_train_personal_writer_v11_valdataset_init",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L173",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_valdataset",
+      "target": "scripts_train_personal_writer_v11_valdataset_len",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L176",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_valdataset",
+      "target": "scripts_train_personal_writer_v11_valdataset_getitem",
       "confidence_score": 1.0
     },
     {
@@ -28189,6 +29535,39 @@
       "relation": "method",
       "confidence": "EXTRACTED",
       "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L551",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests",
+      "target": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L568",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests",
+      "target": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/test_ocr_and_alignment.py",
+      "source_location": "L601",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "tests_test_ocr_and_alignment_ocrandalignmenttests",
+      "target": "tests_test_ocr_and_alignment_ocrandalignmenttests_test_numeric_step_length_scales_for_complex_multidigit_numbers",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "method",
+      "confidence": "EXTRACTED",
+      "source_file": "tests/test_ocr_and_alignment.py",
       "source_location": "L65",
       "weight": 1.0,
       "_origin": "ast",
@@ -28750,10 +30129,10 @@
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
       "source_file": "backend/generation.py",
-      "source_location": "L1067",
+      "source_location": "L1083",
       "weight": 1.0,
       "_origin": "ast",
-      "source": "backend_generation_rationale_1067",
+      "source": "backend_generation_rationale_1083",
       "target": "backend_generation_regenerate_block",
       "confidence_score": 1.0
     },
@@ -28948,10 +30327,10 @@
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L368",
+      "source_location": "L375",
       "weight": 1.0,
       "_origin": "ast",
-      "source": "backend_ocr_verifier_rationale_368",
+      "source": "backend_ocr_verifier_rationale_375",
       "target": "backend_ocr_verifier_render_digit_in_context",
       "confidence_score": 1.0
     },
@@ -28959,10 +30338,10 @@
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L408",
+      "source_location": "L415",
       "weight": 1.0,
       "_origin": "ast",
-      "source": "backend_ocr_verifier_rationale_408",
+      "source": "backend_ocr_verifier_rationale_415",
       "target": "backend_ocr_verifier_render_strokes_for_ocr",
       "confidence_score": 1.0
     },
@@ -28981,10 +30360,10 @@
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L449",
+      "source_location": "L456",
       "weight": 1.0,
       "_origin": "ast",
-      "source": "backend_ocr_verifier_rationale_449",
+      "source": "backend_ocr_verifier_rationale_456",
       "target": "backend_ocr_verifier_wordverifier",
       "confidence_score": 1.0
     },
@@ -28992,10 +30371,10 @@
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
       "source_file": "backend/ocr_verifier.py",
-      "source_location": "L632",
+      "source_location": "L639",
       "weight": 1.0,
       "_origin": "ast",
-      "source": "backend_ocr_verifier_rationale_632",
+      "source": "backend_ocr_verifier_rationale_639",
       "target": "backend_ocr_verifier_get_verifier",
       "confidence_score": 1.0
     },
@@ -29184,6 +30563,17 @@
       "_origin": "ast",
       "source": "scripts_build_v10_clean_digits_dataset_rationale_54",
       "target": "scripts_build_v10_clean_digits_dataset_passes_v10_digit_geometry",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "rationale_for",
+      "confidence": "EXTRACTED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L1",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_rationale_1",
+      "target": "scripts_build_v11_spaced_numbers_dataset",
       "confidence_score": 1.0
     },
     {
@@ -29431,6 +30821,17 @@
     {
       "relation": "rationale_for",
       "confidence": "EXTRACTED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L1",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_rationale_1",
+      "target": "scripts_train_personal_writer_v11",
+      "confidence_score": 1.0
+    },
+    {
+      "relation": "rationale_for",
+      "confidence": "EXTRACTED",
       "source_file": "scripts/train_personal_writer_v5.py",
       "source_location": "L1",
       "weight": 1.0,
@@ -29549,6 +30950,18 @@
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10_main",
       "target": "scripts_train_personal_writer_v10_collate_batch",
+      "confidence_score": 0.5
+    },
+    {
+      "relation": "indirect_call",
+      "context": "argument",
+      "confidence": "INFERRED",
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L325",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "scripts_train_personal_writer_v11_collate_batch",
       "confidence_score": 0.5
     },
     {
@@ -29695,7 +31108,7 @@
       "relation": "uses",
       "confidence": "INFERRED",
       "source_file": "backend/generation.py",
-      "source_location": "L1115",
+      "source_location": "L1131",
       "weight": 0.8,
       "_origin": "ast",
       "source": "backend_generation_jobs",
@@ -29706,7 +31119,7 @@
       "relation": "uses",
       "confidence": "INFERRED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L241",
+      "source_location": "L259",
       "weight": 0.8,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen",
@@ -29717,7 +31130,7 @@
       "relation": "uses",
       "confidence": "INFERRED",
       "source_file": "backend/personal_pen.py",
-      "source_location": "L263",
+      "source_location": "L281",
       "weight": 0.8,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen",
@@ -29776,6 +31189,28 @@
       "weight": 0.8,
       "_origin": "ast",
       "source": "scripts_build_v10_clean_digits_dataset_main",
+      "target": "backend_personal_pen_personalstrokepen",
+      "confidence_score": 0.5
+    },
+    {
+      "relation": "uses",
+      "confidence": "INFERRED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L58",
+      "weight": 0.8,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_compose_v11_token",
+      "target": "backend_personal_pen_personalstrokepen",
+      "confidence_score": 0.5
+    },
+    {
+      "relation": "uses",
+      "confidence": "INFERRED",
+      "source_file": "scripts/build_v11_spaced_numbers_dataset.py",
+      "source_location": "L191",
+      "weight": 0.8,
+      "_origin": "ast",
+      "source": "scripts_build_v11_spaced_numbers_dataset_main",
       "target": "backend_personal_pen_personalstrokepen",
       "confidence_score": 0.5
     },
@@ -30018,7 +31453,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "backend/personal_pen.py",
-      "source_location": "L217",
+      "source_location": "L235",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_sample_batch",
@@ -30030,7 +31465,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.8,
       "source_file": "backend/personal_pen.py",
-      "source_location": "L601",
+      "source_location": "L625",
       "weight": 1.0,
       "_origin": "ast",
       "source": "backend_personal_pen_personalstrokepen_write",
@@ -30118,6 +31553,30 @@
       "weight": 1.0,
       "_origin": "ast",
       "source": "scripts_train_personal_writer_v10_main",
+      "target": "backend_neural_load_image_encoder"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "INFERRED",
+      "confidence_score": 0.8,
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L330",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
+      "target": "backend_neural_load_writer"
+    },
+    {
+      "relation": "calls",
+      "context": "call",
+      "confidence": "INFERRED",
+      "confidence_score": 0.8,
+      "source_file": "scripts/train_personal_writer_v11.py",
+      "source_location": "L341",
+      "weight": 1.0,
+      "_origin": "ast",
+      "source": "scripts_train_personal_writer_v11_main",
       "target": "backend_neural_load_image_encoder"
     },
     {
@@ -30242,5 +31701,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "47c07c0c22a6125b91d7ac985cb27eb1a1e2a184"
+  "built_at_commit": "6746b3a590eabfe9254968f6aa5e5894bf7255fe"
 }

@@ -548,6 +548,60 @@ class OcrAndAlignmentTests(unittest.TestCase):
         clean_7 = _strokes_to_deltas([[(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)], [(0.8, 3.0), (2.4, 3.0)]])
         self.assertGreater(stroke_neatness_score(clean_7, '7'), stroke_neatness_score(gt_as_7, '7') + 0.60)
 
+    def test_neatness_penalizes_tight_and_fused_multidigit_allowing_airy_spacing(self):
+        # Airy gap ~0.24*h gets zero canyon/collision penalty
+        airy_48 = _strokes_to_deltas([
+            [(0.2, 0.0), (0.1, 3.0), (2.6, 3.0), (2.6, 0.0), (2.4, 6.0)],
+            [(4.04, 0.0), (3.94, 1.5), (4.8, 3.0), (5.8, 4.5), (4.8, 6.0), (3.94, 4.5), (4.8, 3.0), (5.7, 1.5), (4.04, 0.0)],
+        ])
+        tight_48 = _strokes_to_deltas([
+            [(0.2, 0.0), (0.1, 3.0), (2.6, 3.0), (2.6, 0.0), (2.4, 6.0)],
+            [(2.96, 0.0), (2.86, 1.5), (3.8, 3.0), (4.8, 4.5), (3.8, 6.0), (2.86, 4.5), (3.8, 3.0), (4.7, 1.5), (2.96, 0.0)],
+        ])
+        fused_48 = _strokes_to_deltas([
+            [(0.2, 0.0), (0.1, 3.0), (2.6, 3.0), (2.6, 0.0), (2.4, 6.0), (3.4, 0.0), (6.0, 3.0), (3.4, 6.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(airy_48, '48'), -0.05)
+        self.assertLess(stroke_neatness_score(tight_48, '48'), -0.45)
+        self.assertLess(stroke_neatness_score(fused_48, '48'), -1.5)
+
+    def test_pass2b_and_pass2db_preserve_airy_number_spacing_and_expand_tight_digits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '-0.45'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # Airy 0.25*h spacing between '4' and '8' is preserved (not crushed by Pass 2b)
+            airy_48 = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 3.0), (2.4, 3.0), (2.4, 0.0), (2.4, 6.0)],
+                [(3.9, 0.0), (3.9, 6.0), (5.9, 6.0), (5.9, 0.0), (3.9, 0.0)],
+            ])
+            builder._run_pen = lambda content, seed, cb: airy_48
+            p_airy, _, _ = builder._neural_aligned('48', 18)
+            h_4 = max(p[1] for p in p_airy[0]) - min(p[1] for p in p_airy[0])
+            gap_airy = min(p[0] for p in p_airy[1]) - max(p[0] for p in p_airy[0])
+            self.assertGreater(gap_airy / h_4, 0.20)
+
+            # Cramped '-0.45' expands minus, dot, and '4'/'5' cleanly
+            cramped = _strokes_to_deltas([
+                [(0.0, 3.0), (1.2, 3.0)],                                              # '-'
+                [(1.25, 0.0), (1.25, 6.0), (3.25, 6.0), (3.25, 0.0), (1.25, 0.0)],     # '0'
+                [(3.30, 5.8), (3.45, 5.9)],                                            # '.'
+                [(3.50, 0.0), (3.50, 3.0), (5.50, 3.0), (5.50, 0.0), (5.50, 6.0)],     # '4'
+                [(5.55, 0.0), (5.55, 3.0), (7.55, 3.0), (7.55, 6.0), (5.55, 6.0)],     # '5'
+            ])
+            builder._run_pen = lambda content, seed, cb: cramped
+            p_exp, _, _ = builder._neural_aligned('-0.45', 18)
+            h_0 = max(p[1] for p in p_exp[1]) - min(p[1] for p in p_exp[1])
+            self.assertGreater((min(p[0] for p in p_exp[1]) - max(p[0] for p in p_exp[0])) / h_0, 0.12)
+            self.assertGreater((min(p[0] for p in p_exp[4]) - max(p[0] for p in p_exp[3])) / h_0, 0.15)
+
+    def test_numeric_step_length_scales_for_complex_multidigit_numbers(self):
+        self.assertGreaterEqual(PersonalStrokePen._numeric_step_length('480'), 72)
+        self.assertGreaterEqual(PersonalStrokePen._numeric_step_length('7542'), 88)
+
 
 if __name__ == '__main__':
     unittest.main()

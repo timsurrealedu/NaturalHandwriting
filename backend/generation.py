@@ -189,7 +189,9 @@ class Builder:
             if any(abs(sh)>1e-6 for sh in shifts):
                 positions=[[(px,py+sh) for px,py in st] for st,sh in zip(positions,shifts)]
 
-        # Pass 2b: Intra-word horizontal gap compression (eliminates canyons like M asquerade)
+        # Pass 2b: Intra-word horizontal gap compression (eliminates canyons like M asquerade; gentler on numbers)
+        is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
+        is_short_sym=(not is_numeric and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
         if is_single_word and len(content)>=2 and len(positions)>=2:
             stroke_meta=_meta(positions)
             indexed=sorted(enumerate(stroke_meta),key=lambda t:t[1]['minx'])
@@ -204,10 +206,12 @@ class Builder:
                 comp_shift=[0.0]*len(positions)
                 cum_shift=0.0
                 prev_maxx=comps[0]['maxx']
+                gap_thresh_2b=(0.45 if is_numeric else 0.26)*core_h
+                gap_target_2b=(0.28 if is_numeric else 0.18)*core_h
                 for comp in comps[1:]:
                     gap_x=comp['minx']-prev_maxx
-                    if gap_x>0.26*core_h:
-                        cum_shift+=(gap_x-0.18*core_h)
+                    if gap_x>gap_thresh_2b:
+                        cum_shift+=(gap_x-gap_target_2b)
                     for orig_i in comp['indices']:
                         comp_shift[orig_i]=cum_shift
                     prev_maxx=comp['maxx']
@@ -263,8 +267,6 @@ class Builder:
                 positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
 
         # Pass 2d: Per-digit vertical harmonization, flying top-bar clamp, soft slant damping & decimal dot snap
-        is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
-        is_short_sym=(not is_numeric and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
         if is_numeric and len(positions)>=1:
             pts_d=[p for st in positions for p in st]
             ys_d=sorted(p[1] for p in pts_d)
@@ -398,17 +400,22 @@ class Builder:
                     for dm in dots_c:
                         if d_lo+0.05*core_c<dm['xmid']<d_hi-0.05*core_c:
                             dot_idxs.add(dm['idx'])
+            minus_idxs=set()
+            if is_numeric and lead_minus_c:
+                for m in cmeta:
+                    if m['idx'] not in dot_idxs and m['h']<0.30*core_c and m['minx']<=minx_c+0.22*span_c:
+                        minus_idxs.add(m['idx'])
             main_strokes=[
                 m for m in cmeta
                 if m['idx'] not in dot_idxs
+                and m['idx'] not in minus_idxs
                 and m['h']>=0.28*core_c
-                and not (lead_minus_c and m['h']<0.30*core_c and m['minx']<=minx_c+0.22*span_c)
                 and not (m['h']<0.28*core_c and m['w']>1.15*core_c)
             ]
             c_clusters=[]
             for m in sorted(main_strokes,key=lambda item:item['minx']):
                 if not c_clusters:
-                    c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False})
+                    c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False,'is_minus':False})
                 else:
                     prev_cl=c_clusters[-1]
                     overlap=min(prev_cl['maxx'],m['maxx'])-max(prev_cl['minx'],m['minx'])
@@ -419,9 +426,9 @@ class Builder:
                         prev_cl['maxx']=max(prev_cl['maxx'],m['maxx'])
                         prev_cl['w']=max(0.05,prev_cl['maxx']-prev_cl['minx'])
                     else:
-                        c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False})
+                        c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False,'is_minus':False})
             if c_clusters:
-                assigned=set(idx_s for cl in c_clusters for idx_s in cl['indices'])|dot_idxs
+                assigned=set(idx_s for cl in c_clusters for idx_s in cl['indices'])|dot_idxs|minus_idxs
                 for m in cmeta:
                     if m['idx'] in assigned:
                         continue
@@ -432,7 +439,10 @@ class Builder:
                     host['w']=max(0.05,host['maxx']-host['minx'])
                 for di in dot_idxs:
                     dm=cmeta[di]
-                    c_clusters.append({'indices':[di],'minx':dm['minx'],'maxx':dm['maxx'],'w':max(0.05,dm['w']),'is_dot':True})
+                    c_clusters.append({'indices':[di],'minx':dm['minx'],'maxx':dm['maxx'],'w':max(0.05,dm['w']),'is_dot':True,'is_minus':False})
+                for mi in minus_idxs:
+                    mm=cmeta[mi]
+                    c_clusters.append({'indices':[mi],'minx':mm['minx'],'maxx':mm['maxx'],'w':max(0.05,mm['w']),'is_dot':False,'is_minus':True})
                 c_clusters.sort(key=lambda cl:cl['minx'])
                 if len(c_clusters)>=2:
                     cl_shift=[0.0]*len(positions)
@@ -441,8 +451,14 @@ class Builder:
                     for curr_cl in c_clusters[1:]:
                         gap_x=curr_cl['minx']-prev_cl['maxx']
                         if curr_cl['is_dot'] or prev_cl['is_dot']:
-                            if gap_x<0.06*core_c:
-                                cum_dx+=(0.075*core_c-gap_x)
+                            if gap_x<0.10*core_c:
+                                cum_dx+=(0.13*core_c-gap_x)
+                        elif curr_cl['is_minus'] or prev_cl['is_minus']:
+                            if gap_x<0.13*core_c:
+                                cum_dx+=(0.15*core_c-gap_x)
+                        elif is_numeric:
+                            if gap_x<0.16*core_c:
+                                cum_dx+=(0.19*core_c-gap_x)
                         elif gap_x<0.09*core_c:
                             cum_dx+=(0.11*core_c-gap_x)
                         for idx_s in curr_cl['indices']:

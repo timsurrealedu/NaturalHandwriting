@@ -189,12 +189,30 @@ class PersonalStrokePen:
         mid = len(text) // 2
         return text[:mid], text[mid:]
 
+    @staticmethod
+    def _numeric_step_length(text: str, steps_mult: float = 1.0) -> int:
+        tot = 8.0
+        for ch in text:
+            if ch in '046789':
+                tot += 22.0
+            elif ch in '235':
+                tot += 18.0
+            elif ch == '1':
+                tot += 13.0
+            else:
+                tot += 10.0
+        length = max(40, int(round(tot * steps_mult)))
+        return ((length + 7) // 8) * 8
+
     def _sample_batch(self, text, seeds, cfg_scale=None, steps_mult=1.0, cancel=None, progress=None, style_index=None):
         import numpy as np
         torch = self.torch
         tokens = [CHARS.index(char) + 2 for char in text] + [1, 1]
+        is_num_multi = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
         if len(text) == 1:
             length = 16 if steps_mult <= 1.0 else 24
+        elif is_num_multi:
+            length = self._numeric_step_length(text, steps_mult)
         else:
             length = max(32, int(round(len(text) * self.steps_per_char * steps_mult)))
             length = ((length + 7) // 8) * 8
@@ -419,18 +437,20 @@ class PersonalStrokePen:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
+            is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
             if passing_all:
                 clean_all = [t for t in passing_all if t[1].get('clean_pass')]
-                if _depth == 0:
-                    self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
-                return max(clean_all or passing_all, key=lambda t: t[0])[2]
+                if clean_all or not is_num_text:
+                    if _depth == 0:
+                        self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
+                    return max(clean_all or passing_all, key=lambda t: t[0])[2]
 
             # Round 2b: Style sweep over additional style anchors before splitting
-            sweep_cfgs = [(2, 2.15, 1.0, 8111)] if _depth > 0 else [
-                (2, 2.15, 1.0, 8111),
-                (3, 2.30, 1.10, 12197),
-                (4, 2.35, 0.94, 16273),
-                (5, 2.45, 1.05, 20353),
+            sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)] if _depth > 0 else [
+                (2, 2.15, 1.12 if is_num_text else 1.0, 8111),
+                (3, 2.30, 1.18 if is_num_text else 1.10, 12197),
+                (4, 2.35, 1.06 if is_num_text else 0.94, 16273),
+                (5, 2.45, 1.12 if is_num_text else 1.05, 20353),
             ]
             for offset, sw_cfg, sw_mult, s_base in sweep_cfgs:
                 sw_style = (base_idx + offset) % max(1, len(self.styles))
@@ -445,36 +465,40 @@ class PersonalStrokePen:
                     if rk > best_rank:
                         best_rows, best_ver, best_rank = rows, ver, rk
                     if ver['passed']:
-                        passing_sw.append((rk, rows))
-                if passing_sw:
+                        passing_sw.append((rk, ver, rows))
+                clean_sw = [t for t in passing_sw if t[1].get('clean_pass')]
+                if clean_sw or (passing_sw and not is_num_text):
                     if _depth == 0:
                         self.stats['r2_pass'] += 1
-                    return max(passing_sw, key=lambda t: t[0])[1]
+                    return max(clean_sw or passing_sw, key=lambda t: t[0])[2]
 
             # Round 3: Smarter neural subword splitting for words >= 3 chars or 2-char num/sym without spaces
             can_split_2 = (len(text) == 2 and any(c.isdigit() or c.isupper() for c in text))
             if (len(text) >= 3 or can_split_2) and ' ' not in text and _depth < 2:
+                dig_gap = 1.05 if is_num_text else 0.55
+                dot_gap = 0.65 if is_num_text else 0.45
+                neg_gap = 0.85 if is_num_text else 0.30
                 split_candidates = []
                 if len(text) == 2:
-                    split_candidates.append((text[0], text[1], 0.62))
+                    split_candidates.append((text[0], text[1], 1.05 if is_num_text else 0.62))
                 elif '.' in text and 1 <= text.index('.') <= len(text) - 2:
                     dot_idx = text.index('.')
-                    split_candidates.append((text[:dot_idx], text[dot_idx:], 0.35))
-                    split_candidates.append((text[:dot_idx + 1], text[dot_idx + 1:], 0.45))
+                    split_candidates.append((text[:dot_idx], text[dot_idx:], dot_gap))
+                    split_candidates.append((text[:dot_idx + 1], text[dot_idx + 1:], dot_gap))
                     if len(text) >= dot_idx + 3:
-                        split_candidates.append((text[:dot_idx + 2], text[dot_idx + 2:], 0.45))
+                        split_candidates.append((text[:dot_idx + 2], text[dot_idx + 2:], dig_gap))
                     if len(text) >= 4:
-                        split_candidates.append((text[:-1], text[-1:], 0.45))
+                        split_candidates.append((text[:-1], text[-1:], dig_gap))
                     if text.startswith('-'):
-                        split_candidates.append(('-', text[1:], 0.30))
+                        split_candidates.append(('-', text[1:], neg_gap))
                 elif len(text) == 3:
-                    split_candidates.append((text[:2], text[2:], 0.55))
-                    split_candidates.append((text[:1], text[1:], 0.55))
+                    split_candidates.append((text[:2], text[2:], dig_gap))
+                    split_candidates.append((text[:1], text[1:], dig_gap))
                 else:
                     mid = len(text) // 2
-                    split_candidates.append((text[:mid], text[mid:], 0.55))
+                    split_candidates.append((text[:mid], text[mid:], dig_gap))
                     if len(text) >= 6:
-                        split_candidates.append((text[:mid - 1], text[mid - 1:], 0.55))
+                        split_candidates.append((text[:mid - 1], text[mid - 1:], dig_gap))
                     if text.isupper() and len(text) == 4:
                         split_candidates.append((text[:3], text[3:], 0.50))
 

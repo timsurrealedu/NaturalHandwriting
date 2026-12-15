@@ -6,7 +6,7 @@
   "4": "Builder",
   "5": "neural.py",
   "6": "ReferenceEditor",
-  "7": "build_v9_math_numbers_dataset.py",
+  "7": "PersonalStrokePen",
   "8": "compilerOptions",
   "9": "marks.py",
   "10": "train_personal_writer.py",
@@ -42,5 +42,5 @@
   "40": "App",
   "41": "App.tsx",
   "42": "pdfImport.ts",
-  "43": "exports.ts"
+  "43": "train_personal_writer_v11.py"
 }

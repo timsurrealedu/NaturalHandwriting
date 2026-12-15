@@ -165,6 +165,7 @@ def stroke_neatness_score(rows, target: str) -> float:
 
     baseline_mad = statistics.mean(non_desc_devs) if non_desc_devs else 0.0
 
+    is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
     canyon_pen = 0.0
     if ' ' not in target and len(meta) >= 2:
         sorted_m = sorted(meta, key=lambda m: m['minx'])
@@ -174,23 +175,23 @@ def stroke_neatness_score(rows, target: str) -> float:
                 comps[-1][1] = max(comps[-1][1], m['maxx'])
             else:
                 comps.append([m['minx'], m['maxx']])
+        canyon_thresh = 0.46 if is_numeric else 0.30
         for a, b in zip(comps, comps[1:]):
             gap = (b[0] - a[1]) / core_h
-            if gap > 0.30:
-                canyon_pen += gap - 0.30
+            if gap > canyon_thresh:
+                canyon_pen += gap - canyon_thresh
 
     width_pen = 0.0
-    is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
     is_short_sym = (
         not is_numeric
         and ' ' not in target
         and 2 <= len(target) <= 4
         and any(c.isdigit() or c.isupper() for c in target)
     )
+    eff_chars = sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in target)
+    aspect = raw_w / core_h
     if len(target) >= 3 or (len(target) == 2 and (is_numeric or is_short_sym)):
-        eff_chars = sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in target)
-        aspect = raw_w / core_h
-        min_ratio = 0.48 if (is_numeric or is_short_sym) else 0.32
+        min_ratio = 0.56 if is_numeric else (0.48 if is_short_sym else 0.32)
         if aspect < min_ratio * eff_chars:
             width_pen = (min_ratio * eff_chars - aspect) * (1.8 if (is_numeric or is_short_sym) else 1.0)
         elif aspect > 1.55 * eff_chars:
@@ -255,10 +256,16 @@ def stroke_neatness_score(rows, target: str) -> float:
                     clusters.append({'minx': m['minx'], 'maxx': m['maxx'], 'w': max(0.05, m['w'])})
         for a, b in zip(clusters, clusters[1:]):
             gap_x = (b['minx'] - a['maxx']) / core_h
-            if gap_x < 0.04:
+            if is_numeric:
+                if gap_x < 0.13:
+                    collision_pen += (0.14 - gap_x) * 6.5
+            elif gap_x < 0.04:
                 collision_pen += (0.06 - gap_x) * 6.0
-        if is_numeric and len(clusters) < n_digits and any((c['maxx'] - c['minx']) / core_h > 1.25 for c in clusters):
-            collision_pen += 1.4 * (n_digits - len(clusters))
+        if is_numeric and len(clusters) < n_digits and (
+            any((c['maxx'] - c['minx']) / core_h > 0.88 for c in clusters)
+            or (n_digits >= 3 and aspect < 0.62 * eff_chars)
+        ):
+            collision_pen += 1.6 * (n_digits - len(clusters))
 
     upright_pen = 0.0
     tgt_stripped = target.strip()
