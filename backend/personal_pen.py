@@ -320,6 +320,7 @@ class PersonalStrokePen:
 
             if len(text) == 1:
                 best_rows, best_ver, best_rank = None, None, -1e9
+                passing_any = []
                 single_cfgs = [
                     (0, 2.1, 1.0, 0),
                     (1, 2.2, 1.0, 8111),
@@ -335,17 +336,29 @@ class PersonalStrokePen:
                     s_seeds = [seed + s_base + j * 1009 for j in range(8)]
                     cands_s = self._sample_batch(text, s_seeds, cfg_scale=s_cfg, steps_mult=s_mult, cancel=cancel, progress=progress, style_index=s_idx)
                     vers_s = verifier.verify_batch([c[0] for c in cands_s], text)
-                    passing_s = []
+                    passing_clean = []
                     for (rows, attn_sc, _), ver in zip(cands_s, vers_s):
                         rk = _rank(attn_sc, ver)
                         if rk > best_rank:
                             best_rows, best_ver, best_rank = rows, ver, rk
                         if ver['passed']:
-                            passing_s.append((rk, rows))
-                    if passing_s:
+                            passing_any.append((rk, step_k, rows))
+                            if ver.get('clean_pass'):
+                                passing_clean.append((rk, rows))
+                    if passing_clean:
                         if _depth == 0:
                             self.stats['r1_pass' if step_k == 0 else 'r2_pass'] += 1
-                        return max(passing_s, key=lambda t: t[0])[1]
+                        return max(passing_clean, key=lambda t: t[0])[1]
+                    if step_k >= 2 and passing_any:
+                        _, best_k, best_any_rows = max(passing_any, key=lambda t: t[0])
+                        if _depth == 0:
+                            self.stats['r1_pass' if best_k == 0 else 'r2_pass'] += 1
+                        return best_any_rows
+                if passing_any:
+                    _, best_k, best_any_rows = max(passing_any, key=lambda t: t[0])
+                    if _depth == 0:
+                        self.stats['r1_pass' if best_k == 0 else 'r2_pass'] += 1
+                    return best_any_rows
                 if text == '1' and best_ver is not None and best_ver['pred'] in ('11', 'll', 'II'):
                     import numpy as np
                     cleaned_1 = self._strip_leading_dot_rows(best_rows)
@@ -437,12 +450,16 @@ class PersonalStrokePen:
                         self.stats['r2_pass'] += 1
                     return max(passing_sw, key=lambda t: t[0])[1]
 
-            # Round 3: Smarter neural subword splitting for words >= 3 chars without spaces
-            if len(text) >= 3 and ' ' not in text and _depth < 2:
+            # Round 3: Smarter neural subword splitting for words >= 3 chars or 2-char num/sym without spaces
+            can_split_2 = (len(text) == 2 and any(c.isdigit() or c.isupper() for c in text))
+            if (len(text) >= 3 or can_split_2) and ' ' not in text and _depth < 2:
                 split_candidates = []
-                if '.' in text and 1 <= text.index('.') <= len(text) - 2:
+                if len(text) == 2:
+                    split_candidates.append((text[0], text[1], 0.62))
+                elif '.' in text and 1 <= text.index('.') <= len(text) - 2:
                     dot_idx = text.index('.')
                     split_candidates.append((text[:dot_idx], text[dot_idx:], 0.35))
+                    split_candidates.append((text[:dot_idx + 1], text[dot_idx + 1:], 0.45))
                     if len(text) >= dot_idx + 3:
                         split_candidates.append((text[:dot_idx + 2], text[dot_idx + 2:], 0.45))
                     if len(text) >= 4:

@@ -321,6 +321,102 @@ class OcrAndAlignmentTests(unittest.TestCase):
             bl_med = sorted(max(p[1] for p in paths[i]) for i in (0, 3, 4))[1]
             self.assertAlmostEqual(dot_bot, bl_med, delta=max(dig_hs) * 0.25)
 
+    def test_neatness_penalizes_collisions_crushed_2char_and_squat_j(self):
+        colliding_82 = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (2.2, 4.0), (2.2, 0.0), (0.0, 0.0)],
+            [(2.0, 0.0), (4.0, 0.0), (2.0, 4.0), (4.0, 4.0)],  # overlaps '8' at x=[2.0..2.2]
+        ])
+        clean_82 = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (2.0, 4.0), (2.0, 0.0), (0.0, 0.0)],
+            [(2.6, 0.0), (4.4, 0.0), (2.6, 4.0), (4.4, 4.0)],
+        ])
+        self.assertLess(stroke_neatness_score(colliding_82, '82'), -0.5)
+        self.assertGreater(stroke_neatness_score(clean_82, '82'), stroke_neatness_score(colliding_82, '82'))
+
+        crushed_ub = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.0), (1.8, 5.0), (1.8, 0.0)],
+            [(1.7, 0.0), (1.7, 5.0), (3.4, 5.0), (3.4, 0.0)],
+        ])
+        clean_ub = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.0), (2.2, 5.0), (2.2, 0.0)],
+            [(2.9, 0.0), (2.9, 5.0), (5.2, 5.0), (5.2, 0.0)],
+        ])
+        self.assertLess(stroke_neatness_score(crushed_ub, 'UB'), -0.6)
+        self.assertGreater(stroke_neatness_score(clean_ub, 'UB'), -0.2)
+
+        squat_j = _strokes_to_deltas([[(0.0, 0.0), (3.7, 0.0), (3.7, 4.2), (1.5, 4.2)]])
+        upright_j = _strokes_to_deltas([[(1.2, 0.0), (2.8, 0.0), (2.8, 5.2), (0.6, 5.2), (0.2, 4.2)]])
+        self.assertLess(stroke_neatness_score(squat_j, 'J'), -0.3)
+        self.assertGreater(stroke_neatness_score(upright_j, 'J'), -0.05)
+
+    def test_pass2d_separates_colliding_digits_and_2char_symbols_keeping_multistroke_digits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '0.821'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # 0, dot, 8, colliding 2 (overlaps 8 by 0.25), 1
+            colliding_0821 = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 4.0), (1.8, 4.0), (1.8, 0.0), (0.0, 0.0)],
+                [(2.1, 3.8), (2.2, 3.9)],
+                [(2.6, 0.0), (2.6, 4.0), (4.4, 4.0), (4.4, 0.0), (2.6, 0.0)],
+                [(4.15, 0.0), (6.0, 0.0), (4.15, 4.0), (6.0, 4.0)],
+                [(6.6, 0.0), (6.6, 4.0)],
+            ])
+            builder._run_pen = lambda content, seed, cb: colliding_0821
+            paths, _, _ = builder._neural_aligned('0.821', 18)
+            max_8 = max(p[0] for p in paths[2])
+            min_2 = min(p[0] for p in paths[3])
+            self.assertGreater(min_2 - max_8, 0.5)
+
+            # Multi-stroke '4' followed by colliding '5' should keep '4' strokes together and separate '5'
+            four_five = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 2.5), (2.0, 2.5)],
+                [(1.5, 0.0), (1.5, 4.0)],
+                [(1.85, 0.0), (1.85, 4.0), (3.8, 4.0)],
+            ])
+            builder._run_pen = lambda content, seed, cb: four_five
+            p45, _, _ = builder._neural_aligned('45', 18)
+            self.assertLess(min(p[0] for p in p45[1]), max(p[0] for p in p45[0]))
+            self.assertGreater(min(p[0] for p in p45[2]), max(p[0] for p in p45[0]))
+
+    def test_glyph_uniform_scaling_and_equation_centering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({
+                'title': 'Test',
+                'paper': {'style': 'grid', 'spacing': 24},
+                'blocks': [{
+                    'kind': 'math',
+                    'latex': 'UB + J',
+                    'width': 120,
+                    'height': 30,
+                    'tokens': [
+                        {'text': 'UB', 'x': 0, 'y': 5, 'width': 48, 'height': 20, 'rule': False},
+                        {'text': 'J', 'x': 60, 'y': 5, 'width': 30, 'height': 20, 'rule': False},
+                    ],
+                }],
+            })
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            # Mock _neural_aligned: advance=16, ink_bl=16, glyph width=8..24
+            builder._neural_aligned = lambda content, height, row_spacing=None: (
+                [[(0.0, 0.0), (0.0, 16.0), (16.0, 16.0)]], 16.0, 16.0
+            )
+            builder.equation(spec['blocks'][0])
+            self.assertEqual(len(builder.page['strokes']), 2)
+            ub_pts = builder.page['strokes'][0]['points']
+            j_pts = builder.page['strokes'][1]['points']
+            # 'UB' centered in [52, 100]: advance=16, width=48 -> draw_x = 52 + 0.45*(48-16) = 66.4
+            self.assertAlmostEqual(min(p['x'] for p in ub_pts), 66.4, delta=1.5)
+            # 'J' centered in [112, 142]: advance=16, width=30 -> draw_x = 112 + 0.5*(30-16) = 119.0; uniform height=16
+            self.assertAlmostEqual(min(p['x'] for p in j_pts), 119.0, delta=1.5)
+            j_h = max(p['y'] for p in j_pts) - min(p['y'] for p in j_pts)
+            self.assertAlmostEqual(j_h, 16.0, delta=1.5)
+
 
 if __name__ == '__main__':
     unittest.main()

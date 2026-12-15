@@ -163,16 +163,23 @@ def stroke_neatness_score(rows, target: str) -> float:
                 canyon_pen += gap - 0.30
 
     width_pen = 0.0
-    if len(target) >= 3:
+    is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
+    is_short_sym = (
+        not is_numeric
+        and ' ' not in target
+        and 2 <= len(target) <= 4
+        and any(c.isdigit() or c.isupper() for c in target)
+    )
+    if len(target) >= 3 or (len(target) == 2 and (is_numeric or is_short_sym)):
         eff_chars = sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in target)
         aspect = raw_w / core_h
-        if aspect < 0.32 * eff_chars:
-            width_pen = 0.32 * eff_chars - aspect
+        min_ratio = 0.48 if (is_numeric or is_short_sym) else 0.32
+        if aspect < min_ratio * eff_chars:
+            width_pen = (min_ratio * eff_chars - aspect) * (1.8 if (is_numeric or is_short_sym) else 1.0)
         elif aspect > 1.55 * eff_chars:
             width_pen = aspect - 1.55 * eff_chars
 
     digit_h_pen = 0.0
-    is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
     if is_numeric and len(target) >= 2:
         lead_minus = target.lstrip().startswith('-')
         num_span = max(0.1, raw_w)
@@ -204,7 +211,46 @@ def stroke_neatness_score(rows, target: str) -> float:
                     elif r > 1.30:
                         digit_h_pen += (r - 1.30) * 2.8
 
-    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen)
+    collision_pen = 0.0
+    n_digits = sum(c.isdigit() for c in target)
+    if (is_numeric and n_digits >= 2) or is_short_sym:
+        lead_minus = target.lstrip().startswith('-')
+        c_body = [
+            m for m in meta
+            if m['h'] >= 0.28 * core_h
+            and not (m['h'] < 0.28 * core_h and m['w'] < 0.35 * core_h)
+            and not (lead_minus and m['h'] < 0.30 * core_h and m['minx'] <= minx + 0.22 * raw_w)
+            and not (m['h'] < 0.28 * core_h and m['w'] > 1.15 * core_h)
+        ]
+        clusters = []
+        for m in sorted(c_body, key=lambda item: item['minx']):
+            if not clusters:
+                clusters.append({'minx': m['minx'], 'maxx': m['maxx'], 'w': max(0.05, m['w'])})
+            else:
+                prev = clusters[-1]
+                overlap = min(prev['maxx'], m['maxx']) - max(prev['minx'], m['minx'])
+                contained = (m['minx'] >= prev['minx'] - 0.02 * core_h and m['maxx'] <= prev['maxx'] + 0.02 * core_h)
+                if contained or overlap >= 0.32 * min(prev['w'], max(0.05, m['w'])):
+                    prev['minx'] = min(prev['minx'], m['minx'])
+                    prev['maxx'] = max(prev['maxx'], m['maxx'])
+                    prev['w'] = max(0.05, prev['maxx'] - prev['minx'])
+                else:
+                    clusters.append({'minx': m['minx'], 'maxx': m['maxx'], 'w': max(0.05, m['w'])})
+        for a, b in zip(clusters, clusters[1:]):
+            gap_x = (b['minx'] - a['maxx']) / core_h
+            if gap_x < 0.04:
+                collision_pen += (0.06 - gap_x) * 6.0
+        if is_numeric and len(clusters) < n_digits and any((c['maxx'] - c['minx']) / core_h > 1.25 for c in clusters):
+            collision_pen += 1.4 * (n_digits - len(clusters))
+
+    upright_pen = 0.0
+    tgt_stripped = target.strip()
+    if len(tgt_stripped) == 1 and tgt_stripped in ('J', 'I', 'L', 'F', 'T', '1'):
+        raw_h = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
+        if raw_h / raw_w < 1.25:
+            upright_pen = (1.28 - raw_h / raw_w) * 2.4
+
+    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen + collision_pen + upright_pen)
 
 
 def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int = 3):
@@ -301,7 +347,17 @@ class WordVerifier:
 
         tgt_str = target.strip()
         is_num_tgt = any(c.isdigit() for c in tgt_str) and all(c in '0123456789.-,' for c in tgt_str)
-        clean_floor = -0.60 if (is_num_tgt and len(tgt_str) >= 2) else -0.85
+        is_short_sym_tgt = (
+            not is_num_tgt
+            and ' ' not in tgt_str
+            and 2 <= len(tgt_str) <= 4
+            and any(c.isdigit() or c.isupper() for c in tgt_str)
+        )
+        clean_floor = -0.60 if (
+            (is_num_tgt and len(tgt_str) >= 2)
+            or is_short_sym_tgt
+            or (len(tgt_str) == 1 and tgt_str.isalnum())
+        ) else -0.85
 
         ar_pass_positions = []
         for pos_i, (idx, pred_str, conf_tensor) in enumerate(zip(valid_indices, preds, confs)):
@@ -321,10 +377,14 @@ class WordVerifier:
                 'neatness': neat,
                 'clean_pass': passed and (neat >= clean_floor),
             }
-            if passed and (len(tgt_str) >= 3 or (len(tgt_str) == 1 and tgt_str.isalnum())):
+            if passed and (
+                len(tgt_str) >= 3
+                or (len(tgt_str) == 1 and tgt_str.isalnum())
+                or (len(tgt_str) == 2 and (is_num_tgt or is_short_sym_tgt))
+            ):
                 ar_pass_positions.append((pos_i, idx))
 
-        # Run fast non-AR check on AR-passing candidates (>= 3 chars or single alnum) to prevent LM hallucination
+        # Run fast non-AR check on AR-passing candidates (>= 3 chars, 2-char num/sym, or single alnum) to prevent LM hallucination
         if ar_pass_positions and inner is not None and hasattr(inner, 'decode_ar'):
             sub_batch = self.torch.stack([tensors[p] for p, _ in ar_pass_positions], dim=0)
             try:
@@ -337,7 +397,7 @@ class WordVerifier:
                 inner.decode_ar = True
                 inner.refine_iters = 1
             tgt_low = tgt_str.lower()
-            if len(tgt_low) == 1:
+            if len(tgt_low) <= 2:
                 nar_thresh = 0.99
             elif is_num_tgt:
                 nar_thresh = 0.90

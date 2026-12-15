@@ -186,6 +186,56 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(a,b)
         self.assertNotEqual(a[0][0]['strokes'],c[0][0]['strokes'])
 
+    def test_sketchy_graph_helpers_and_builder_plot(self):
+        ax_a=marks.sketchy_axis((0,240),(620,240),random.Random(11),variation=0.65,overshoot=1.4)
+        ax_b=marks.sketchy_axis((0,240),(620,240),random.Random(11),variation=0.65,overshoot=1.4)
+        self.assertEqual(ax_a,ax_b)
+        self.assertGreater(max(p[1] for p in ax_a)-min(p[1] for p in ax_a),1.2)
+        self.assertAlmostEqual(marks.sample_axis([(0,240),(620,240)],310,axis=0),240.0)
+        ax_clean=marks.sketchy_axis((0,240),(620,240),random.Random(11),variation=0.0,overshoot=1.4)
+        self.assertTrue(all(abs(p[1]-240.0)<1e-6 for p in ax_clean))
+
+        tick=marks.sketchy_tick(100,240,True,random.Random(5),variation=0.65)
+        self.assertEqual(len(tick),10)
+        raw_curve=[(float(i*4),120.0+80.0*math.sin(i*0.15)) for i in range(60)]
+        cur_a=marks.sketchy_curve(raw_curve,random.Random(7),variation=0.65)
+        cur_b=marks.sketchy_curve(raw_curve,random.Random(7),variation=0.65)
+        self.assertEqual(cur_a,cur_b)
+        self.assertEqual(marks.sketchy_curve(raw_curve,random.Random(7),variation=0.0),raw_curve)
+
+        resonance={'kind':'plot','expression':'6 / (1 + ((x - 223.6)/3.8)^2)','xmin':200,'xmax':250,'ymin':0,'ymax':6,'labels':False}
+        spec=page_spec({'blocks':[
+            resonance,
+            {'kind':'plot','expression':'sin(x)','xmin':-6,'xmax':6,'labels':False},
+            {'kind':'plot','series':[[0,1],[1,4],[2,2],[3,5]],'xmin':0,'xmax':3,'ymin':0,'ymax':6,'mode':'scatter','labels':False},
+            {'kind':'plot','series':[[0,1],[1,4],[2,2],[3,5]],'xmin':0,'xmax':3,'ymin':0,'ymax':6,'mode':'line','labels':False},
+        ]})
+        res_a=Builder(self.store,self.profile,spec,42).build()
+        res_b=Builder(self.store,self.profile,spec,42).build()
+        res_c=Builder(self.store,self.profile,spec,43).build()
+        self.assertEqual(res_a,res_b)
+        self.assertNotEqual(res_a[0][0]['strokes'],res_c[0][0]['strokes'])
+
+        for page in res_a[0]:
+            for stroke in page['strokes']:
+                for pt in stroke['points']:
+                    self.assertTrue(0.0<=pt['x']<=794.0 and 0.0<=pt['y']<=1123.0)
+
+        p0_strokes=res_a[0][0]['strokes']
+        x_axis_pts=p0_strokes[0]['points']
+        y_axis_pts=p0_strokes[1]['points']
+        self.assertGreater(max(p['y'] for p in x_axis_pts)-min(p['y'] for p in x_axis_pts),1.2)
+        self.assertGreater(max(p['x'] for p in y_axis_pts)-min(p['x'] for p in y_axis_pts),0.8)
+
+        # Verify organic curve deviation and broken mirror symmetry on the resonance peak
+        raw_geom=plot_segments(resonance,620,240)['paths'][0]
+        curve_pts=p0_strokes[16]['points']  # 2 axes + 9 x-ticks + 5 y-ticks = 16
+        devs=[min(math.hypot((pt['x']-64.0)-rx,(pt['y']-74.0)-ry) for rx,ry in raw_geom) for pt in curve_pts]
+        self.assertGreater(max(devs),1.0)
+        self.assertLess(max(devs),10.5)
+        left_y=curve_pts[15]['y']; right_y=curve_pts[-16]['y']
+        self.assertNotAlmostEqual(left_y,right_y,places=2)
+
     def test_table_and_tree_compose_build_and_regeneration(self):
         pts=[{'x':10,'y':10,'p':.5,'t':0},{'x':40,'y':45,'p':.6,'t':25}]
         profile=references.add_reference(self.store,self.profile['id'],{**FIXTURE,'kind':'symbol','label':'∫','strokes':[pts]})

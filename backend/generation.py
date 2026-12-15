@@ -47,13 +47,14 @@ class Builder:
             raise InvalidInput('This block is taller than a page. Split it into smaller blocks.')
         if self.y+height>1071:self.new_page()
 
-    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None,variation_override=None):
+    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None,variation_override=None,pressure_variation=1.0):
         if not path:return
         style=self.style if stroke_width is None else {**self.style,'width':stroke_width}
         if variation_override is not None:
             style={**style,'variation':variation_override}
         stroke=marks.make_stroke(path,self.rng,style,x,y,width,height,self.clock,
-                                 variation=variation,pin=pin,dynamics=self.dynamics,overshoot=overshoot)
+                                 variation=variation,pin=pin,dynamics=self.dynamics,overshoot=overshoot,
+                                 pressure_variation=pressure_variation)
         if any(not math.isfinite(p[k]) for p in stroke['points'] for k in ('x','y','p','t')):
             raise InvalidInput('This block produced invalid ink. Adjust its content and try again.')
         for p in stroke['points']:
@@ -350,6 +351,81 @@ class Builder:
                             if abs(dy_dot)>0.05*core_d:
                                 positions[m['idx']]=[(px,py+dy_dot) for px,py in positions[m['idx']]]
 
+        # Pass 2d-b: Enforce minimum inter-character and decimal-dot clearance for numeric & short symbol tokens
+        if (is_numeric or is_short_sym) and len(content)>=2 and len(positions)>=2:
+            pts_c=[p for st in positions for p in st]
+            ys_c=sorted(p[1] for p in pts_c)
+            core_c=max(1.0,ys_c[int(.85*(len(ys_c)-1))]-ys_c[int(.15*(len(ys_c)-1))])
+            minx_c,maxx_c=min(p[0] for p in pts_c),max(p[0] for p in pts_c)
+            span_c=max(1.0,maxx_c-minx_c)
+            lead_minus_c=content.lstrip().startswith('-')
+            cmeta=[]
+            for idx_p,st in enumerate(positions):
+                sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
+                cmeta.append({'idx':idx_p,'minx':min(sxs),'maxx':max(sxs),'miny':min(sys_),'maxy':max(sys_),
+                              'w':max(sxs)-min(sxs),'h':max(sys_)-min(sys_),'xmid':0.5*(min(sxs)+max(sxs))})
+            dots_c=[m for m in cmeta if m['h']<0.28*core_c and m['w']<0.35*core_c]
+            dot_idxs=set()
+            if is_numeric:
+                dig_bounds=[m for m in cmeta if m['h']>=0.28*core_c]
+                if dig_bounds:
+                    d_lo=min(m['minx'] for m in dig_bounds); d_hi=max(m['maxx'] for m in dig_bounds)
+                    for dm in dots_c:
+                        if d_lo+0.05*core_c<dm['xmid']<d_hi-0.05*core_c:
+                            dot_idxs.add(dm['idx'])
+            main_strokes=[
+                m for m in cmeta
+                if m['idx'] not in dot_idxs
+                and m['h']>=0.28*core_c
+                and not (lead_minus_c and m['h']<0.30*core_c and m['minx']<=minx_c+0.22*span_c)
+                and not (m['h']<0.28*core_c and m['w']>1.15*core_c)
+            ]
+            c_clusters=[]
+            for m in sorted(main_strokes,key=lambda item:item['minx']):
+                if not c_clusters:
+                    c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False})
+                else:
+                    prev_cl=c_clusters[-1]
+                    overlap=min(prev_cl['maxx'],m['maxx'])-max(prev_cl['minx'],m['minx'])
+                    contained=(m['minx']>=prev_cl['minx']-0.02*core_c and m['maxx']<=prev_cl['maxx']+0.02*core_c)
+                    if contained or overlap>=0.32*min(prev_cl['w'],max(0.05,m['w'])):
+                        prev_cl['indices'].append(m['idx'])
+                        prev_cl['minx']=min(prev_cl['minx'],m['minx'])
+                        prev_cl['maxx']=max(prev_cl['maxx'],m['maxx'])
+                        prev_cl['w']=max(0.05,prev_cl['maxx']-prev_cl['minx'])
+                    else:
+                        c_clusters.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w']),'is_dot':False})
+            if c_clusters:
+                assigned=set(idx_s for cl in c_clusters for idx_s in cl['indices'])|dot_idxs
+                for m in cmeta:
+                    if m['idx'] in assigned:
+                        continue
+                    host=min(c_clusters,key=lambda cl:abs(0.5*(cl['minx']+cl['maxx'])-m['xmid']))
+                    host['indices'].append(m['idx'])
+                    host['minx']=min(host['minx'],m['minx'])
+                    host['maxx']=max(host['maxx'],m['maxx'])
+                    host['w']=max(0.05,host['maxx']-host['minx'])
+                for di in dot_idxs:
+                    dm=cmeta[di]
+                    c_clusters.append({'indices':[di],'minx':dm['minx'],'maxx':dm['maxx'],'w':max(0.05,dm['w']),'is_dot':True})
+                c_clusters.sort(key=lambda cl:cl['minx'])
+                if len(c_clusters)>=2:
+                    cl_shift=[0.0]*len(positions)
+                    cum_dx=0.0
+                    prev_cl=c_clusters[0]
+                    for curr_cl in c_clusters[1:]:
+                        gap_x=curr_cl['minx']-prev_cl['maxx']
+                        if curr_cl['is_dot'] or prev_cl['is_dot']:
+                            if gap_x<0.06*core_c:
+                                cum_dx+=(0.075*core_c-gap_x)
+                        elif gap_x<0.09*core_c:
+                            cum_dx+=(0.11*core_c-gap_x)
+                        for idx_s in curr_cl['indices']:
+                            cl_shift[idx_s]=cum_dx
+                        prev_cl=curr_cl
+                    if cum_dx>1e-6:
+                        positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,cl_shift)]
+
         # 4. Consistent core-height scaling + soft ascender/descender guards + open X spacing
         points=[p for path in positions for p in path]
         minx,miny=min(p[0] for p in points),min(p[1] for p in points)
@@ -430,9 +506,11 @@ class Builder:
             paths,advance,ink_bl=self._neural_aligned(char,height)
             factor=min(1,width/max(advance,.01))
             paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined',subtle=True)
+            draw_x=x+max(0.0,0.5*(width-advance*factor))
             target_bl=y+height*0.78
             draw_y=max(y-height*0.10,min(y+height*0.90,target_bl-ink_bl*factor))
-            for path in paths:self.emit(path,x,draw_y,factor,1,variation=False)
+            sw=self.style.get('width',1.1)*max(0.65,min(1.0,height/18.0))
+            for path in paths:self.emit(path,draw_x,draw_y,factor,factor,variation=False,stroke_width=sw)
             return
         else:
             paths=marks.symbol_paths(char)
@@ -444,7 +522,7 @@ class Builder:
                 if warning not in self.warnings:self.warnings.append(warning)
         for path in paths:self.emit(path,x,y,width,height,variation_override=var_ovr)
 
-    def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None):
+    def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None,center=False):
         if not content.strip():return 0.0
         personal=marks.personal_paths(self.store,self.profile,content,self.rng)
         if personal:
@@ -500,9 +578,10 @@ class Builder:
             paths,advance,ink_bl=self._neural_aligned(content,size,row_spacing=row_spacing)
             scale=min(1,max_width/max(advance,.01))
             paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt,subtle=True)
+            draw_x=(x+max(0.0,0.45*(max_width-advance*scale))) if center else x
             draw_y=((baseline_y-1.2)-ink_bl*scale) if baseline_y is not None else y
             sw=self.style.get('width',1.1)*max(0.65,min(1.0,size/18.0))
-            for path in paths:self.emit(path,x,draw_y,scale,scale,variation=False,stroke_width=sw)
+            for path in paths:self.emit(path,draw_x,draw_y,scale,scale,variation=False,stroke_width=sw)
             return advance*scale
         # Split only at unsupported symbols; letter connections within each run remain generative.
         start_x=x
@@ -607,7 +686,7 @@ class Builder:
             else:
                 value=token['text'].strip()
                 if len(value)>=2 and all(c in CHARS and not c.isspace() for c in value):
-                    self.write_run(value,x,top,h,w,baseline_y=top+h*0.78)
+                    self.write_run(value,x,top,h,w,baseline_y=top+h*0.78,center=True)
                 else:
                     for index,char in enumerate(value):
                         self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
@@ -617,35 +696,74 @@ class Builder:
         self.ensure_space(285)
         geometry=plot_segments(block,620,240)
         x,y=64,self.y
-        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
-        for path in geometry['axes']:
-            self.emit(marks.polyline(path),x,y,pin=False,overshoot=overshoot)
+        var=self.style.get('variation',.65)
+        intensity=max(0.0,min(1.6,var/0.65))
+        base_w=self.style.get('width',1.1)
+        overshoot=self.layout_style.get('overshoot',1.4)*var
+        local_bounds=(-x+8.0,786.0-x,-y+8.0,1115.0-y)
         xmin,xmax,ymin,ymax=geometry['range']
         axis_y=240-(0-ymin)/(ymax-ymin)*240 if ymin<=0<=ymax else 240
         axis_x=(0-xmin)/(xmax-xmin)*620 if xmin<=0<=xmax else 0
+
+        x_axis_raw,y_axis_raw=geometry['axes'][0],geometry['axes'][1]
+        x_axis_path=marks.sketchy_axis(x_axis_raw[0],x_axis_raw[-1],self.rng,variation=var,overshoot=overshoot,bounds=local_bounds)
+        y_axis_path=marks.sketchy_axis(y_axis_raw[0],y_axis_raw[-1],self.rng,variation=var,overshoot=overshoot,bounds=local_bounds)
+        self.emit(x_axis_path,x,y,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.90,1.08),pressure_variation=2.3)
+        self.emit(y_axis_path,x,y,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.90,1.08),pressure_variation=2.3)
+
         for i in range(1,10):
-            px=620*i/10+self.rng.uniform(-.7,.7)
-            tick=self.rng.uniform(2.5,4.2)
-            self.emit(marks.line((px,axis_y-tick),(px,axis_y+tick)),x,y,pin=False)
+            px=620*i/10+self.rng.uniform(-1.5,1.5)*intensity
+            ay=marks.sample_axis(x_axis_path,px,axis=0)
+            self.emit(marks.sketchy_tick(px,ay,True,self.rng,var),x,y,variation=False,pin=False,
+                      stroke_width=base_w*self.rng.uniform(0.85,1.12),pressure_variation=1.6)
         for i in range(1,6):
-            py=240*i/6+self.rng.uniform(-.7,.7)
-            tick=self.rng.uniform(2.5,4.2)
-            self.emit(marks.line((axis_x-tick,py),(axis_x+tick,py)),x,y,pin=False)
+            py=240*i/6+self.rng.uniform(-1.5,1.5)*intensity
+            ax=marks.sample_axis(y_axis_path,py,axis=1)
+            self.emit(marks.sketchy_tick(ax,py,False,self.rng,var),x,y,variation=False,pin=False,
+                      stroke_width=base_w*self.rng.uniform(0.85,1.12),pressure_variation=1.6)
+
         for path in geometry['paths']:
             if block.get('mode')=='scatter':
-                for px,py in path:self.emit(marks.sketchy_ellipse(px,py,1.9,1.9,self.rng,overshoot*.4,16),x,y,variation=True)
-            elif len(path)>1:self.emit(path,x,y,pin=False)
+                for px,py in path:
+                    jx=px+self.rng.uniform(-1.3,1.3)*intensity
+                    jy=py+self.rng.uniform(-1.3,1.3)*intensity
+                    rx=self.rng.uniform(1.5,2.6) if intensity>0.01 else 1.9
+                    ry=self.rng.uniform(1.4,2.5) if intensity>0.01 else 1.9
+                    self.emit(marks.sketchy_ellipse(jx,jy,rx,ry,self.rng,overshoot*.4,16),x,y,variation=True,
+                              stroke_width=base_w*self.rng.uniform(0.88,1.15),pressure_variation=1.8)
+            elif len(path)>1:
+                raw_path=marks.polyline(path) if (not block.get('expression') and len(path)<30) else path
+                curved=marks.sketchy_curve(raw_path,self.rng,variation=var,bounds=local_bounds)
+                self.emit(curved,x,y,variation=False,pin=False,
+                          stroke_width=base_w*self.rng.uniform(1.02,1.15),pressure_variation=2.4)
+
         if block.get('labels'):
-            self.write_run('x',x+625,y+axis_y-8,12,16)
-            self.write_run('y',x+axis_x+10,y-14,12,16)
+            x_end_x=x+x_axis_path[-1][0]
+            x_end_y=y+x_axis_path[-1][1]
+            self.write_run('x',min(772.0,x_end_x+self.rng.uniform(3.0,7.0)*intensity),
+                           x_end_y-8.0+self.rng.uniform(-2.0,2.0)*intensity,12.0+self.rng.uniform(-0.8,0.8)*intensity,16)
+            y_top_pt=min(y_axis_path,key=lambda pt:pt[1])
+            self.write_run('y',x+y_top_pt[0]+10.0+self.rng.uniform(-2.0,2.5)*intensity,
+                           max(10.0,y+y_top_pt[1]-14.0+self.rng.uniform(-2.0,1.5)*intensity),
+                           12.0+self.rng.uniform(-0.8,0.8)*intensity,16)
             for i in (0,2,4,6,8,10):
                 px=620*i/10
+                ay=marks.sample_axis(x_axis_path,px,axis=0)
                 value=xmin+(xmax-xmin)*i/10
-                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+14,12.5,56)
-            for i in (1,2,4,5):
+                lh=12.5+self.rng.uniform(-0.8,0.9)*intensity
+                lx=x+px-10.0+self.rng.uniform(-2.6,2.6)*intensity
+                ly=y+ay+14.0+self.rng.uniform(-1.6,2.2)*intensity
+                self.write_run(f'{value:.3g}',lx,ly,lh,56)
+            for i in range(1,6):
                 py=240*i/6
+                if abs(py-axis_y)<=14:
+                    continue
+                ax=marks.sample_axis(y_axis_path,py,axis=1)
                 value=ymax-(ymax-ymin)*i/6
-                self.write_run(f'{value:.3g}',x+axis_x+10,y+py-6,12.5,56)
+                lh=12.5+self.rng.uniform(-0.8,0.9)*intensity
+                lx=x+ax+10.0+self.rng.uniform(-1.8,2.6)*intensity
+                ly=y+py-6.0+self.rng.uniform(-1.8,1.8)*intensity
+                self.write_run(f'{value:.3g}',lx,ly,lh,56)
         self.mapping[-1]['plotRange']=geometry['range']
         self.y+=285
 
