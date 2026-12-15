@@ -47,9 +47,11 @@ class Builder:
             raise InvalidInput('This block is taller than a page. Split it into smaller blocks.')
         if self.y+height>1071:self.new_page()
 
-    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None):
+    def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None,variation_override=None):
         if not path:return
         style=self.style if stroke_width is None else {**self.style,'width':stroke_width}
+        if variation_override is not None:
+            style={**style,'variation':variation_override}
         stroke=marks.make_stroke(path,self.rng,style,x,y,width,height,self.clock,
                                  variation=variation,pin=pin,dynamics=self.dynamics,overshoot=overshoot)
         if any(not math.isfinite(p[k]) for p in stroke['points'] for k in ('x','y','p','t')):
@@ -259,6 +261,95 @@ class Builder:
                 corr=0.85*(obs_slant-target_slant)
                 positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
 
+        # Pass 2d: Per-digit vertical harmonization, flying top-bar clamp & decimal dot snap for multi-char numbers
+        is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
+        is_short_sym=(not is_numeric and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
+        if is_numeric and len(content)>=2 and len(positions)>=2:
+            pts_d=[p for st in positions for p in st]
+            ys_d=sorted(p[1] for p in pts_d)
+            core_d=max(1.0,ys_d[int(.85*(len(ys_d)-1))]-ys_d[int(.15*(len(ys_d)-1))])
+            minx_d,maxx_d=min(p[0] for p in pts_d),max(p[0] for p in pts_d)
+            span_d=max(1.0,maxx_d-minx_d)
+            def _sboxes(paths):
+                out=[]
+                for idx_p,st in enumerate(paths):
+                    sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
+                    out.append({'idx':idx_p,'minx':min(sxs),'maxx':max(sxs),'miny':min(sys_),'maxy':max(sys_),
+                                'w':max(sxs)-min(sxs),'h':max(sys_)-min(sys_)})
+                return out
+            smeta=_sboxes(positions)
+            dig_st=[m for m in smeta if m['h']>=0.30*core_d] or smeta
+            med_dh_pre=statistics.median(m['h'] for m in dig_st)
+            lead_minus=content.lstrip().startswith('-')
+            # Clamp detached wide horizontal bars (e.g., flying roof on '5') and align over parent digit
+            roof_idxs=set()
+            for m in smeta:
+                if lead_minus and m['minx']<=minx_d+0.20*span_d and m['h']<0.30*med_dh_pre:
+                    continue
+                if m['h']<0.28*med_dh_pre and m['w']>1.15*med_dh_pre:
+                    under=[b for b in smeta if b['idx']!=m['idx'] and b['h']>=0.35*med_dh_pre
+                           and b['minx']-0.18*med_dh_pre<=m['maxx'] and b['maxx']+0.18*med_dh_pre>=m['minx']
+                           and b['miny']>=m['maxy']-0.20*med_dh_pre]
+                    if under:
+                        parent=min(under,key=lambda b:abs(b['minx']-m['minx']))
+                        x0=m['minx']
+                        dx_align=parent['minx']-x0
+                        target_bar_w=min(0.78*med_dh_pre,max(parent['w']*1.05,0.55*med_dh_pre))
+                        sw_scale=target_bar_w/max(m['w'],1e-6)
+                        dy_bar=(parent['miny']-0.08*med_dh_pre)-m['maxy'] if m['maxy']<parent['miny']-0.15*med_dh_pre else 0.0
+                        positions[m['idx']]=[(parent['minx']+(px-x0)*sw_scale,py+dy_bar) for px,py in positions[m['idx']]]
+                        roof_idxs.add(m['idx'])
+            # Group vertical digit bodies into x-separated components (ignore dots, lead '-', & flat roofs so roofs never bridge digits)
+            smeta=_sboxes(positions)
+            tall_strokes=[
+                m for m in smeta
+                if m['idx'] not in roof_idxs
+                and m['h']>=0.28*core_d
+                and not (lead_minus and m['h']<0.30*core_d and m['minx']<=minx_d+0.22*span_d)
+            ]
+            comps=[]
+            for m in sorted(tall_strokes,key=lambda item:item['minx']):
+                if not comps or m['minx']>comps[-1]['maxx']+0.06*core_d:
+                    comps.append({'indices':[m['idx']],'minx':m['minx'],'maxx':m['maxx'],'miny':m['miny'],'maxy':m['maxy']})
+                else:
+                    comps[-1]['indices'].append(m['idx'])
+                    comps[-1]['maxx']=max(comps[-1]['maxx'],m['maxx'])
+                    comps[-1]['miny']=min(comps[-1]['miny'],m['miny'])
+                    comps[-1]['maxy']=max(comps[-1]['maxy'],m['maxy'])
+            for r_idx in roof_idxs:
+                rm=smeta[r_idx]
+                if comps:
+                    rm_mid=0.5*(rm['minx']+rm['maxx'])
+                    host=min(comps,key=lambda c:abs(0.5*(c['minx']+c['maxx'])-rm_mid))
+                    host['indices'].append(r_idx)
+                    host['miny']=min(host['miny'],rm['miny'])
+                    host['maxy']=max(host['maxy'],rm['maxy'])
+            for c in comps:
+                c['h']=c['maxy']-c['miny']
+            digit_comps=[c for c in comps if c['h']>=0.30*core_d]
+            if len(digit_comps)>=2:
+                med_dh=statistics.median(c['h'] for c in digit_comps)
+                bl_c=statistics.median(c['maxy'] for c in digit_comps)
+                for c in digit_comps:
+                    if c['h']<0.88*med_dh or c['h']>1.12*med_dh:
+                        target_h=0.25*c['h']+0.75*med_dh
+                        sy=target_h/max(c['h'],1e-6)
+                        for idx_st in c['indices']:
+                            positions[idx_st]=[(px,bl_c+(py-bl_c)*sy) for px,py in positions[idx_st]]
+            # Snap interior decimal dots cleanly near digit baseline
+            smeta=_sboxes(positions)
+            if digit_comps:
+                dig_minx=min(c['minx'] for c in digit_comps)
+                dig_maxx=max(c['maxx'] for c in digit_comps)
+                bl_dot=statistics.median(max(p[1] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
+                for m in smeta:
+                    if m['h']<0.28*core_d and m['w']<0.35*core_d:
+                        xmid=0.5*(m['minx']+m['maxx'])
+                        if dig_minx+0.05*core_d<xmid<dig_maxx-0.05*core_d:
+                            dy_dot=(bl_dot-0.04*core_d)-m['maxy']
+                            if abs(dy_dot)>0.05*core_d:
+                                positions[m['idx']]=[(px,py+dy_dot) for px,py in positions[m['idx']]]
+
         # 4. Consistent core-height scaling + soft ascender/descender guards + open X spacing
         points=[p for path in positions for p in path]
         minx,miny=min(p[0] for p in points),min(p[1] for p in points)
@@ -276,13 +367,19 @@ class Builder:
         if unit_h:
             has_asc=any(c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789bdfhklt' for c in content)
             stroke_tops=sorted(min(p[1] for p in st) for st in post_non_tiny)
-            top_ref=stroke_tops[int(0.15*(len(stroke_tops)-1))] if has_asc else statistics.median(stroke_tops)
-            body_h=max(1.0,true_baseline-top_ref)
             s_fixed=(height*0.68)/(unit_h*0.56)
-            target_body_px=height*(0.64 if has_asc else 0.39)
-            s_meas=target_body_px/body_h
-            scale_y=0.25*s_meas+0.75*s_fixed
-            scale_y=max(0.92*s_fixed,min(1.08*s_fixed,scale_y))
+            if is_numeric or is_short_sym:
+                top_ref=statistics.median(stroke_tops) if is_numeric else stroke_tops[int(0.15*(len(stroke_tops)-1))]
+                body_h=max(1.0,true_baseline-top_ref)
+                target_body_px=height*(0.62 if (is_numeric or has_asc) else 0.40)
+                s_meas=target_body_px/body_h
+                scale_y=max(0.65*s_fixed,min(1.48*s_fixed,0.72*s_meas+0.28*s_fixed))
+            else:
+                top_ref=stroke_tops[int(0.15*(len(stroke_tops)-1))] if has_asc else statistics.median(stroke_tops)
+                body_h=max(1.0,true_baseline-top_ref)
+                target_body_px=height*(0.64 if has_asc else 0.39)
+                s_meas=target_body_px/body_h
+                scale_y=max(0.92*s_fixed,min(1.08*s_fixed,0.25*s_meas+0.75*s_fixed))
         else:
             body_h=max(1.0,true_baseline-ys_all[int(.12*(len(ys_all)-1))])
             scale_y=(height*0.58)/body_h
@@ -325,9 +422,10 @@ class Builder:
         return paths,advance
 
     def glyph(self,char,x,y,width,height):
-        personal=marks.personal_paths(self.store,self.profile,char,self.rng)
+        personal=marks.personal_paths(self.store,self.profile,char,self.rng,target_w=width,target_h=height)
         if personal:
             paths=personal
+            var_ovr=None
         elif char in CHARS and not char.isspace() and (char.isalnum() or marks.symbol_paths(char) is None):
             paths,advance,ink_bl=self._neural_aligned(char,height)
             factor=min(1,width/max(advance,.01))
@@ -340,10 +438,11 @@ class Builder:
             paths=marks.symbol_paths(char)
             if paths is None:
                 raise InvalidInput(f'Add a labeled reference for the symbol “{char}” to generate this equation.')
+            var_ovr=min(0.45,self.style.get('variation',0.65)*0.72)
             if char not in CHARS:
                 warning=f'Provisional symbol: {char}. Add your own example to refine its shape.'
                 if warning not in self.warnings:self.warnings.append(warning)
-        for path in paths:self.emit(path,x,y,width,height)
+        for path in paths:self.emit(path,x,y,width,height,variation_override=var_ovr)
 
     def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None):
         if not content.strip():return 0.0
@@ -460,10 +559,49 @@ class Builder:
         self.ensure_space(height+24)
         y=self.y
         overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.5
-        for token in block['tokens']:
+        tokens=block['tokens']
+        consumed_rules=set()
+        paired_rules={}
+        for idx_s,tok in enumerate(tokens):
+            if tok['rule'] or tok['text'].strip()!='√':
+                continue
+            sx,sy=52+tok['x']*scale,y+tok['y']*scale
+            sw,sh=max(.8,tok['width']*scale),max(1,tok['height']*scale)
+            best_r=None
+            for idx_r,rtok in enumerate(tokens):
+                if idx_r in consumed_rules or not rtok['rule']:
+                    continue
+                rx,ry=52+rtok['x']*scale,y+rtok['y']*scale
+                rw=max(.8,rtok['width']*scale)
+                if (sx+sw*0.40)<=rx<=(sx+sw+8.0) and (sy-4.0)<=ry<=(sy+sh*0.30) and rw>1.0:
+                    if best_r is None or abs(rx-(sx+sw))<abs((52+tokens[best_r]['x']*scale)-(sx+sw)):
+                        best_r=idx_r
+            if best_r is not None:
+                consumed_rules.add(best_r)
+                paired_rules[idx_s]=best_r
+        sqrt_var=min(0.45,self.style.get('variation',0.65)*0.72)
+        for idx_t,token in enumerate(tokens):
             self.check()
+            if idx_t in consumed_rules:
+                continue
             x,top=52+token['x']*scale,y+token['y']*scale
             w,h=max(.8,token['width']*scale),max(1,token['height']*scale)
+            if idx_t in paired_rules:
+                rtok=tokens[paired_rules[idx_t]]
+                rx,ry=52+rtok['x']*scale,y+rtok['y']*scale
+                rw=max(.8,rtok['width']*scale)
+                rule_right=max(x+w*0.95,rx+rw)
+                bar_y=min(top+0.22*h,max(top,ry))
+                if not marks.personal_paths(self.store,self.profile,'√',self.rng):
+                    warning='Provisional symbol: √. Add your own example to refine its shape.'
+                    if warning not in self.warnings:self.warnings.append(warning)
+                radical=marks.polyline([
+                    (x+0.04*w,top+0.55*h),(x+0.18*w,top+0.48*h),
+                    (x+0.38*w,top+0.92*h),(x+0.66*w,bar_y),
+                    (rule_right,bar_y),(rule_right+1.5,bar_y+2.2),
+                ])
+                self.emit(radical,0,0,variation=True,pin=False,overshoot=overshoot*0.4,variation_override=sqrt_var)
+                continue
             if token['rule']:
                 self.emit(marks.line((0,0),(w,0)),x,top,pin=False,overshoot=overshoot)
             else:
@@ -626,7 +764,7 @@ class Builder:
             draw_row_text(header_measured[0],self.y)
             self.y+=header_measured[1]
             draw_h_rule(self.y,double=(borders in ('open','minimal')))
-            if borders in ('open','minimal'):self.y+=3.0
+            if borders in ('open','minimal'):self.y+=7.0
 
         for r_idx,row in enumerate(rows):
             self.check()
@@ -642,7 +780,7 @@ class Builder:
                     draw_row_text(header_measured[0],self.y)
                     self.y+=header_measured[1]
                     draw_h_rule(self.y,double=(borders in ('open','minimal')))
-                    if borders in ('open','minimal'):self.y+=3.0
+                    if borders in ('open','minimal'):self.y+=7.0
             draw_row_text(wrapped,self.y)
             self.y+=row_h
             if borders in ('full','horizontal') and (r_idx<len(rows)-1 or borders=='full'):

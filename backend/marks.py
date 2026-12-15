@@ -85,8 +85,8 @@ def symbol_paths(char):
     diagonal = line((.1,.1),(.9,.9))
     other = line((.1,.9),(.9,.1))
     paths = {
-        '-':[horizontal], '−':[horizontal], '=':[line((.1,.35),(.9,.35)),line((.1,.65),(.9,.65))],
-        '+':[horizontal,vertical], '×':[diagonal,other], '÷':[horizontal,arc(.5,.2,.025,.025),arc(.5,.8,.025,.025)],
+        '-':[horizontal], '−':[horizontal], '=':[line((.12,.38),(.88,.38)),line((.12,.64),(.88,.64))],
+        '+':[line((.14,.52),(.86,.52)),line((.50,.18),(.50,.86))], '×':[diagonal,other], '÷':[horizontal,arc(.5,.2,.025,.025),arc(.5,.8,.025,.025)],
         '·':[arc(.5,.5,.025,.025)], '.':[arc(.5,.85,.025,.025)], ',':[line((.55,.75),(.45,1))],
         '/':[other], '\\':[diagonal], '|':[vertical], '(':[arc(.8,.5,.5,.53,math.pi*.62,math.pi*1.38)],
         ')':[arc(.2,.5,.5,.53,-math.pi*.38,math.pi*.38)], '[':[polyline([(.75,.05),(.3,.05),(.3,.95),(.75,.95)])],
@@ -99,26 +99,26 @@ def symbol_paths(char):
         '≠':[line((.1,.35),(.9,.35)),line((.1,.65),(.9,.65)),other],
         '≈':[[(i/30,.35+.08*math.sin(i/30*math.tau)) for i in range(31)],[(i/30,.65+.08*math.sin(i/30*math.tau)) for i in range(31)]],
         '∞':[[(.5+.45*math.cos(t),.5+.2*math.sin(2*t)) for t in [i/80*math.tau for i in range(81)]]],
-        '√':[polyline([(.05,.5),(.2,.45),(.35,.9),(.6,.1),(.95,.1)])],
+        '√':[polyline([(.04,.55),(.18,.48),(.38,.92),(.66,.08),(.98,.08)])],
         '∫':[[(.5+.24*math.cos(t*math.pi),t+.06*math.sin(t*math.tau)) for t in [i/80 for i in range(81)]]],
         '∑':[polyline([(.9,.05),(.1,.05),(.6,.5),(.1,.95),(.9,.95)])],
         '∏':[line((.1,.1),(.9,.1)),line((.25,.1),(.25,.95)),line((.75,.1),(.75,.95))],
-        'π':[line((.05,.25),(.95,.25)),line((.28,.25),(.23,.9)),polyline([(.7,.25),(.65,.75),(.8,.9),(.9,.82)])],
+        'π':[quadratic_curve((.08,.30),(.50,.26),(.92,.29),16),line((.32,.29),(.26,.86)),polyline([(.68,.29),(.68,.78),(.84,.85)])],
         'θ':[arc(.5,.5,.27,.45),horizontal], 'φ':[arc(.5,.5,.38,.28),vertical],
         'α':[arc(.45,.55,.3,.25),polyline([(.85,.3),(.7,.5),(.7,.8),(.9,.85)])],
         'β':[line((.2,1),(.25,.15)),arc(.35,.3,.32,.2,-math.pi*.5,math.pi*.5),arc(.35,.66,.4,.23,-math.pi*.5,math.pi*.6)],
         'γ':[polyline([(.1,.2),(.4,.45),(.65,.95),(.5,.7),(.65,.3),(.9,.1)])],
         'δ':[arc(.45,.65,.3,.25),polyline([(.65,.45),(.3,.1),(.6,.08)])],
         'λ':[polyline([(.2,.05),(.5,.45),(.85,.95)]),line((.5,.45),(.15,.95))],
-        'μ':[polyline([(.15,.3),(.15,1.1)]),polyline([(.15,.3),(.2,.75),(.4,.85),(.6,.7),(.6,.3),(.65,.8),(.85,.85)])],
+        'μ':[line((.22,.32),(.18,1.02)),polyline([(.22,.62),(.36,.82),(.60,.76),(.68,.34),(.70,.78),(.86,.84)])],
         'σ':[arc(.45,.62,.3,.27),line((.35,.35),(.95,.35))],
-        'ω':[polyline([(.15,.3),(.12,.65),(.25,.88),(.42,.75),(.5,.45),(.57,.75),(.75,.88),(.9,.65),(.85,.3)])],
-        'Δ':[polyline([(.5,.08),(.1,.9),(.9,.9),(.5,.08)])],
+        'ω':[quadratic_curve((.16,.36),(.10,.92),(.48,.66),18)[:-1]+quadratic_curve((.48,.66),(.50,.42),(.52,.66),10)[:-1]+quadratic_curve((.52,.66),(.90,.92),(.84,.36),18)],
+        'Δ':[polyline([(.50,.12),(.12,.86),(.88,.86),(.50,.12)])],
         '∂':[arc(.4,.65,.3,.27),polyline([(.7,.6),(.75,.25),(.5,.05),(.2,.1)])],
         '∈':[arc(.6,.5,.4,.4,math.pi*.5,math.pi*1.5),line((.2,.5),(.8,.5))],
-        '∅':[arc(.5,.5,.35,.4),other], '→':[horizontal,polyline([(.65,.25),(.9,.5),(.65,.75)])],
-        '←':[horizontal,polyline([(.35,.25),(.1,.5),(.35,.75)])],
-        '↔':[horizontal,polyline([(.65,.25),(.9,.5),(.65,.75)]),polyline([(.35,.25),(.1,.5),(.35,.75)])],
+        '∅':[arc(.5,.5,.35,.4),other], '→':[line((.06,.52),(.92,.52)),polyline([(.66,.30),(.92,.52),(.66,.74)])],
+        '←':[line((.08,.52),(.94,.52)),polyline([(.34,.30),(.08,.52),(.34,.74)])],
+        '↔':[line((.08,.52),(.92,.52)),polyline([(.68,.30),(.92,.52),(.68,.74)]),polyline([(.32,.30),(.08,.52),(.32,.74)])],
         '%':[other,arc(.25,.25,.14,.14),arc(.75,.75,.14,.14)],
         '^':[polyline([(.2,.5),(.5,.2),(.8,.5)])], '_':[line((.1,.95),(.9,.95))],
         ':':[arc(.5,.3,.025,.025),arc(.5,.7,.025,.025)],
@@ -132,8 +132,8 @@ def symbol_paths(char):
         '∀':[polyline([(.1,.1),(.5,.9),(.9,.1)]),line((.25,.4),(.75,.4))],
         '∃':[polyline([(.1,.1),(.9,.1),(.9,.9),(.1,.9)]),line((.3,.5),(.9,.5))],
         '∇':[polyline([(.1,.1),(.9,.1),(.5,.9),(.1,.1)])],
-        'ε':[arc(.6,.3,.36,.22,math.pi*.1,math.pi*1.5),arc(.6,.7,.36,.22,math.pi*.5,math.pi*1.9)],
-        'τ':[line((.1,.3),(.9,.3)),polyline([(.55,.3),(.5,.75),(.7,.9)])],
+        'ε':[quadratic_curve((.80,.22),(.08,.24),(.48,.50),20)[:-1]+quadratic_curve((.48,.50),(.08,.76),(.82,.82),20)],
+        'τ':[quadratic_curve((.10,.33),(.50,.27),(.90,.31),16),polyline([(.50,.30),(.48,.76),(.58,.88),(.74,.84)])],
         'ρ':[line((.2,.55),(.15,1)),arc(.5,.4,.32,.32)],
         'η':[polyline([(.15,.3),(.2,.85),(.2,.45),(.45,.25),(.7,.35),(.7,1)])],
         'κ':[line((.2,.2),(.2,.9)),polyline([(.8,.2),(.25,.6),(.8,.9)])],
@@ -141,10 +141,10 @@ def symbol_paths(char):
         'ψ':[vertical,polyline([(.1,.25),(.2,.65),(.5,.75),(.8,.65),(.9,.25)])],
         'Γ':[polyline([(.2,.95),(.2,.1),(.85,.1)])],
         'Λ':[polyline([(.1,.95),(.5,.05),(.9,.95)])],
-        'Ω':[arc(.5,.45,.35,.38,math.pi*.85,math.pi*2.15),line((.1,.9),(.4,.9)),line((.6,.9),(.9,.9))],
+        'Ω':[arc(.50,.48,.34,.36,math.pi*.72,math.pi*2.28),line((.10,.86),(.36,.86)),line((.64,.86),(.90,.86))],
         'Π':[polyline([(.15,.95),(.15,.1),(.85,.1),(.85,.95)])],
         'Σ':[polyline([(.9,.1),(.1,.1),(.55,.5),(.1,.9),(.9,.9)])],
-        'Φ':[arc(.5,.5,.36,.3),vertical], 'Θ':[arc(.5,.5,.35,.45),horizontal],
+        'Φ':[arc(.50,.50,.34,.26),line((.52,.10),(.48,.92))], 'Θ':[arc(.5,.5,.35,.45),horizontal],
         '°':[arc(.5,.3,.2,.2)], '′':[line((.35,.4),(.65,.1))],
     }
     if char in ('∬','∭'):
@@ -270,7 +270,7 @@ def humanize_neural_paths(paths, rng, style, dynamics=None, allow_tilt=True, sub
     return out
 
 
-def personal_paths(store,profile,char,rng):
+def personal_paths(store,profile,char,rng,target_w=None,target_h=None):
     variants = profile.get('symbols',{}).get(char,[])
     if not variants:
         return None
@@ -282,6 +282,11 @@ def personal_paths(store,profile,char,rng):
         all_points = [p for stroke in strokes for p in stroke]
         minx,miny = min(p['x'] for p in all_points),min(p['y'] for p in all_points)
         w,h = max(p['x'] for p in all_points)-minx,max(p['y'] for p in all_points)-miny
+        if target_w and target_h and target_w>0 and target_h>0 and (w>1.0 or h>1.0):
+            scale=min(target_w/max(w,1e-6),target_h/max(h,1e-6))
+            ox=0.5*(1.0-(w*scale)/target_w)
+            oy=0.5*(1.0-(h*scale)/target_h)
+            return [[{**p,'x':ox+((p['x']-minx)*scale)/target_w,'y':oy+((p['y']-miny)*scale)/target_h} for p in stroke] for stroke in strokes]
         return [[{**p,'x':(p['x']-minx)/max(w,1),'y':(p['y']-miny)/max(h,1)} for p in stroke] for stroke in strokes]
     try:
         import cv2

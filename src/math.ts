@@ -32,8 +32,8 @@ export async function formulaLayout(latex: string) {
       const image = radical.querySelector<HTMLElement>('.svg-align');
       if (!image) return;
       const box = image.getBoundingClientRect();
-      tokens.push({ text: '√', x: box.x-base.x, y: box.y-base.y, width: 16, height: box.height });
-      if (box.width > 16) tokens.push({ text: '', x: box.x-base.x+14, y: box.y-base.y+1, width: box.width-14, height: 1, rule: true });
+      tokens.push({ text: '√', x: box.x - base.x, y: box.y - base.y, width: 16, height: box.height });
+      if (box.width > 16) tokens.push({ text: '', x: box.x - base.x + 14, y: box.y - base.y + Math.max(1, box.height * 0.08), width: box.width - 13, height: 1, rule: true });
     });
     if (!tokens.length) throw new Error('This formula did not produce a supported layout.');
     const minx = Math.min(0, ...tokens.map(token => token.x)), miny = Math.min(0, ...tokens.map(token => token.y));

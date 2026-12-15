@@ -41,6 +41,8 @@ class OcrAndAlignmentTests(unittest.TestCase):
             ('0, 04', '0.004', 0.95, 0.85),
             ('hashing', 'Hashing', 0.95, 0.90),
             ('mfa', 'MFA', 0.95, 0.90),
+            ('R', 'R', 0.65, 0.65),
+            ('0.55', '0.55', 0.80, 0.65),
         ]
         for pred, target, mc, minc in rejected:
             passed, _, _ = match_target(pred, target, mc, minc)
@@ -48,7 +50,7 @@ class OcrAndAlignmentTests(unittest.TestCase):
 
     def test_match_target_accepts_exact_and_ambiguous_case_pairs(self):
         accepted = [
-            ('1', '1', 0.50, 0.50, True),
+            ('1', '1', 0.75, 0.72, True),
             ('MFA', 'MFA', 0.85, 0.60, True),
             ('Kuliah', 'Kuliah', 0.90, 0.75, True),
             ('-0.533', '-0.533', 0.92, 0.72, True),
@@ -239,6 +241,85 @@ class OcrAndAlignmentTests(unittest.TestCase):
             builder.equation(spec['blocks'][0])
             self.assertEqual(write_calls, ['3.82'])
             self.assertEqual(glyph_calls, [])
+
+    def test_equation_pairs_sqrt_with_full_vinculum_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({
+                'title': 'Test',
+                'paper': {'style': 'grid', 'spacing': 24},
+                'blocks': [{
+                    'kind': 'math',
+                    'latex': r'\sqrt{LC}',
+                    'width': 90,
+                    'height': 36,
+                    'tokens': [
+                        {'text': '√', 'x': 4, 'y': 2, 'width': 16, 'height': 24, 'rule': False},
+                        {'text': '', 'x': 18, 'y': 3, 'width': 44, 'height': 1, 'rule': True},
+                        {'text': 'LC', 'x': 22, 'y': 6, 'width': 36, 'height': 20, 'rule': False},
+                    ],
+                }],
+            })
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            builder.write_run = lambda content, *args, **kwargs: 30.0
+            builder.equation(spec['blocks'][0])
+            self.assertEqual(len(builder.page['strokes']), 1)
+            pts = builder.page['strokes'][0]['points']
+            # Continuous stroke spans from left of '√' (52+4=56) across full vinculum past right edge (52+18+44=114)
+            self.assertLess(min(p['x'] for p in pts), 58.0)
+            self.assertGreater(max(p['x'] for p in pts), 114.0)
+            self.assertIn('Provisional symbol: √', builder.warnings[0])
+
+    def test_personal_paths_preserves_wide_arrow_aspect_ratio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            wide_arrow = [
+                [{'x': 10.0, 'y': 14.0}, {'x': 46.0, 'y': 14.0}],
+                [{'x': 38.0, 'y': 8.0}, {'x': 46.0, 'y': 14.0}, {'x': 38.0, 'y': 20.0}],
+            ]
+            ref_dir = store.root / 'profiles' / profile['id'] / 'vec_arrow_00'
+            ref_dir.mkdir(parents=True, exist_ok=True)
+            (ref_dir / 'strokes.json').write_text(__import__('json').dumps(wide_arrow))
+            profile['symbols'] = {'→': ['vec_arrow_00']}
+
+            from backend import marks
+            paths = marks.personal_paths(store, profile, '→', random.Random(1), target_w=14.0, target_h=20.0)
+            pts = [p for st in paths for p in st]
+            rendered_w = (max(p['x'] for p in pts) - min(p['x'] for p in pts)) * 14.0
+            rendered_h = (max(p['y'] for p in pts) - min(p['y'] for p in pts)) * 20.0
+            self.assertAlmostEqual(rendered_w / max(rendered_h, 1e-6), 36.0 / 12.0, delta=0.15)
+
+    def test_pass2d_harmonizes_digit_heights_dots_and_flying_bar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '5.82'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # Digit '5' belly (h=3.0) + wide flying roof (w=7.0 above) + tiny sunken dot + giant '8' (h=5.2) + '2' (h=4.6)
+            noisy_num = _strokes_to_deltas([
+                [(0.0, 2.0), (0.0, 5.0), (1.8, 5.0), (1.8, 3.2), (0.0, 3.2)],          # small '5' belly y=[2..5]
+                [(-0.2, 0.3), (6.8, 0.3)],                                             # huge flying bar w=7.0 at y=0.3
+                [(2.2, 6.2), (2.3, 6.3)],                                              # sunken tiny dot
+                [(3.2, -0.2), (3.2, 5.0), (5.0, 5.0), (5.0, -0.2), (3.2, -0.2)],       # giant '8' h=5.2
+                [(5.6, 0.4), (5.6, 5.0), (7.4, 5.0), (7.4, 0.4)],                      # '2' h=4.6
+            ])
+            self.assertLess(stroke_neatness_score(noisy_num, '5.82'), -1.5)
+            builder._run_pen = lambda content, seed, cb: noisy_num
+            paths, _, _ = builder._neural_aligned('5.82', 18)
+            hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in paths]
+            # Flying bar (paths[1]) compressed narrower than giant 7.0 span; digit 5 and 8 closer in height; dot not sunken
+            bar_w = max(p[0] for p in paths[1]) - min(p[0] for p in paths[1])
+            dig_hs = [hs[0], hs[3], hs[4]]
+            self.assertLess(max(dig_hs) / max(min(dig_hs), 0.1), 1.35)
+            self.assertLess(bar_w, max(dig_hs) * 1.1)
+            dot_bot = max(p[1] for p in paths[2])
+            bl_med = sorted(max(p[1] for p in paths[i]) for i in (0, 3, 4))[1]
+            self.assertAlmostEqual(dot_bot, bl_med, delta=max(dig_hs) * 0.25)
 
 
 if __name__ == '__main__':

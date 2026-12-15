@@ -52,14 +52,15 @@ def match_target(pred: str, target: str, mean_conf: float, min_conf: float) -> t
         return False, False, sim
 
     if len(target_clean) == 1:
-        mean_thresh, min_thresh = 0.45, 0.45
+        mean_thresh, min_thresh = (0.70, 0.70) if target_clean.isalnum() else (0.45, 0.45)
     elif len(target_clean) <= 3:
         mean_thresh, min_thresh = 0.78, 0.55
     else:
         mean_thresh, min_thresh = 0.78, 0.56
     is_numeric = any(c.isdigit() for c in target_clean) and all(c in '0123456789.-,' for c in target_clean)
     if is_numeric and len(target_clean) >= 2:
-        min_thresh = max(min_thresh, 0.62)
+        mean_thresh = max(mean_thresh, 0.82)
+        min_thresh = max(min_thresh, 0.68)
 
     if pred_clean == target_clean:
         passed = (mean_conf >= mean_thresh) and (min_conf >= min_thresh)
@@ -117,7 +118,7 @@ def stroke_neatness_score(rows, target: str) -> float:
     for st in positions:
         sxs = [p[0] for p in st]
         sys_ = [p[1] for p in st]
-        meta.append({'minx': min(sxs), 'maxx': max(sxs), 'maxy': max(sys_), 'h': max(sys_) - min(sys_), 'xmid': 0.5 * (min(sxs) + max(sxs))})
+        meta.append({'minx': min(sxs), 'maxx': max(sxs), 'miny': min(sys_), 'maxy': max(sys_), 'h': max(sys_) - min(sys_), 'w': max(sxs) - min(sxs), 'xmid': 0.5 * (min(sxs) + max(sxs))})
 
     body = [
         m for m in meta
@@ -173,16 +174,35 @@ def stroke_neatness_score(rows, target: str) -> float:
     digit_h_pen = 0.0
     is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
     if is_numeric and len(target) >= 2:
-        tall = [m['h'] for m in meta if m['h'] >= 0.35 * core_h]
+        lead_minus = target.lstrip().startswith('-')
+        num_span = max(0.1, raw_w)
+        num_body = [
+            m for m in meta
+            if not (m['h'] < 0.28 * core_h and m['w'] < 0.35 * core_h)
+            and not (lead_minus and m['h'] < 0.30 * core_h and m['minx'] <= minx + 0.22 * num_span)
+        ]
+        # Penalize detached flying wide horizontal roof strokes
+        for m in num_body:
+            if m['h'] < 0.30 * core_h and m['w'] > 1.18 * core_h:
+                digit_h_pen += 2.5
+        dcomps = []
+        for m in sorted([mb for mb in num_body if mb['h'] >= 0.28 * core_h], key=lambda item: item['minx']):
+            if not dcomps or m['minx'] > dcomps[-1]['maxx'] + 0.06 * core_h:
+                dcomps.append({'minx': m['minx'], 'maxx': m['maxx'], 'miny': m['miny'], 'maxy': m['maxy']})
+            else:
+                dcomps[-1]['maxx'] = max(dcomps[-1]['maxx'], m['maxx'])
+                dcomps[-1]['miny'] = min(dcomps[-1]['miny'], m['miny'])
+                dcomps[-1]['maxy'] = max(dcomps[-1]['maxy'], m['maxy'])
+        tall = [c['maxy'] - c['miny'] for c in dcomps if (c['maxy'] - c['miny']) >= 0.30 * core_h]
         if len(tall) >= 2:
             med_dh = statistics.median(tall)
             if med_dh > 0.2:
                 for dh in tall:
                     r = dh / med_dh
-                    if r < 0.62:
-                        digit_h_pen += (0.62 - r) * 1.5
-                    elif r > 1.45:
-                        digit_h_pen += (r - 1.45) * 1.5
+                    if r < 0.74:
+                        digit_h_pen += (0.74 - r) * 2.8
+                    elif r > 1.30:
+                        digit_h_pen += (r - 1.30) * 2.8
 
     return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen)
 
@@ -279,6 +299,10 @@ class WordVerifier:
             probs = logits.softmax(-1)
             preds, confs = self.model.tokenizer.decode(probs)
 
+        tgt_str = target.strip()
+        is_num_tgt = any(c.isdigit() for c in tgt_str) and all(c in '0123456789.-,' for c in tgt_str)
+        clean_floor = -0.60 if (is_num_tgt and len(tgt_str) >= 2) else -0.85
+
         ar_pass_positions = []
         for pos_i, (idx, pred_str, conf_tensor) in enumerate(zip(valid_indices, preds, confs)):
             c_list = conf_tensor.tolist()
@@ -295,12 +319,12 @@ class WordVerifier:
                 'edit_sim': sim,
                 'nar_sim': sim,
                 'neatness': neat,
-                'clean_pass': passed and (neat >= -0.85),
+                'clean_pass': passed and (neat >= clean_floor),
             }
-            if passed and len(target.strip()) >= 3:
+            if passed and (len(tgt_str) >= 3 or (len(tgt_str) == 1 and tgt_str.isalnum())):
                 ar_pass_positions.append((pos_i, idx))
 
-        # Run fast non-AR check ONLY on AR-passing candidates (>= 3 chars) to prevent LM hallucination
+        # Run fast non-AR check on AR-passing candidates (>= 3 chars or single alnum) to prevent LM hallucination
         if ar_pass_positions and inner is not None and hasattr(inner, 'decode_ar'):
             sub_batch = self.torch.stack([tensors[p] for p, _ in ar_pass_positions], dim=0)
             try:
@@ -312,9 +336,15 @@ class WordVerifier:
             finally:
                 inner.decode_ar = True
                 inner.refine_iters = 1
-            tgt_low = target.strip().lower()
-            is_num_tgt = any(c.isdigit() for c in tgt_low) and all(c in '0123456789.-,' for c in tgt_low)
-            nar_thresh = 0.85 if is_num_tgt else (0.66 if len(tgt_low) == 3 else 0.75)
+            tgt_low = tgt_str.lower()
+            if len(tgt_low) == 1:
+                nar_thresh = 0.99
+            elif is_num_tgt:
+                nar_thresh = 0.90
+            elif len(tgt_low) == 3:
+                nar_thresh = 0.66
+            else:
+                nar_thresh = 0.75
             for (_, orig_idx), nar_pred in zip(ar_pass_positions, nar_preds):
                 np_clean = nar_pred.strip().lower()
                 nar_sim = 1.0 - _edit_distance(np_clean, tgt_low) / max(len(np_clean), len(tgt_low), 1)
