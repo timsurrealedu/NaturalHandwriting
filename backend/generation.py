@@ -328,7 +328,7 @@ class Builder:
         personal=marks.personal_paths(self.store,self.profile,char,self.rng)
         if personal:
             paths=personal
-        elif char in CHARS and not char.isspace():
+        elif char in CHARS and not char.isspace() and (char.isalnum() or marks.symbol_paths(char) is None):
             paths,advance,ink_bl=self._neural_aligned(char,height)
             factor=min(1,width/max(advance,.01))
             paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined',subtle=True)
@@ -340,8 +340,9 @@ class Builder:
             paths=marks.symbol_paths(char)
             if paths is None:
                 raise InvalidInput(f'Add a labeled reference for the symbol “{char}” to generate this equation.')
-            warning=f'Provisional symbol: {char}. Add your own example to refine its shape.'
-            if warning not in self.warnings:self.warnings.append(warning)
+            if char not in CHARS:
+                warning=f'Provisional symbol: {char}. Add your own example to refine its shape.'
+                if warning not in self.warnings:self.warnings.append(warning)
         for path in paths:self.emit(path,x,y,width,height)
 
     def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None):
@@ -467,8 +468,11 @@ class Builder:
                 self.emit(marks.line((0,0),(w,0)),x,top,pin=False,overshoot=overshoot)
             else:
                 value=token['text'].strip()
-                for index,char in enumerate(value):
-                    self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
+                if len(value)>=2 and all(c in CHARS and not c.isspace() for c in value):
+                    self.write_run(value,x,top,h,w,baseline_y=top+h*0.78)
+                else:
+                    for index,char in enumerate(value):
+                        self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
         self.y+=height+24
 
     def plot(self,block):

@@ -201,6 +201,45 @@ class OcrAndAlignmentTests(unittest.TestCase):
         ])
         self.assertGreater(stroke_neatness_score(even_nums, '0.533'), stroke_neatness_score(squished_nums, '0.533'))
 
+    def test_glyph_routes_punctuation_symbols_without_neural_or_provisional_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'a'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            called = []
+            builder._neural_aligned = lambda c, h: called.append(c) or ([], 0.0, 0.0)
+            for sym in ('.', ',', '-'):
+                builder.glyph(sym, 60.0, 100.0, 12.0, 20.0)
+            self.assertEqual(called, [])
+            self.assertEqual(builder.warnings, [])
+            self.assertGreaterEqual(len(builder.page['strokes']), 3)
+
+    def test_equation_writes_multichar_alnum_tokens_via_single_write_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({
+                'title': 'Test',
+                'paper': {'style': 'grid', 'spacing': 24},
+                'blocks': [{
+                    'kind': 'math',
+                    'latex': '3.82',
+                    'width': 80,
+                    'height': 26,
+                    'tokens': [{'text': '3.82', 'x': 2, 'y': 2, 'width': 44, 'height': 20, 'rule': False}],
+                }],
+            })
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            write_calls, glyph_calls = [], []
+            builder.write_run = lambda content, *args, **kwargs: write_calls.append(content) or 40.0
+            builder.glyph = lambda char, *args, **kwargs: glyph_calls.append(char)
+            builder.equation(spec['blocks'][0])
+            self.assertEqual(write_calls, ['3.82'])
+            self.assertEqual(glyph_calls, [])
+
 
 if __name__ == '__main__':
     unittest.main()
