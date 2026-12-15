@@ -1,6 +1,7 @@
 """Optional lazy-loaded PARSeq OCR verifier for closed-loop handwriting rejection sampling."""
 import importlib.util
 import os
+import statistics
 import threading
 from pathlib import Path
 
@@ -53,9 +54,12 @@ def match_target(pred: str, target: str, mean_conf: float, min_conf: float) -> t
     if len(target_clean) == 1:
         mean_thresh, min_thresh = 0.45, 0.45
     elif len(target_clean) <= 3:
-        mean_thresh, min_thresh = 0.74, 0.42
+        mean_thresh, min_thresh = 0.78, 0.55
     else:
-        mean_thresh, min_thresh = 0.75, 0.48
+        mean_thresh, min_thresh = 0.78, 0.56
+    is_numeric = any(c.isdigit() for c in target_clean) and all(c in '0123456789.-,' for c in target_clean)
+    if is_numeric and len(target_clean) >= 2:
+        min_thresh = max(min_thresh, 0.62)
 
     if pred_clean == target_clean:
         passed = (mean_conf >= mean_thresh) and (min_conf >= min_thresh)
@@ -75,10 +79,7 @@ def match_target(pred: str, target: str, mean_conf: float, min_conf: float) -> t
     return passed, False, sim
 
 
-def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int = 3):
-    """Decode (T, 3) [dx, dy, lift] Luhman strokes into a crisp white-background RGB PIL Image."""
-    from PIL import Image, ImageDraw
-
+def _decode_clean_polylines(rows):
     positions = []
     x, y = 0.0, 0.0
     current = []
@@ -93,14 +94,104 @@ def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int =
     if len(current) > 1:
         positions.append(current)
 
-    # Drop tiny initial stray dot if present (mirrors Builder._neural_aligned)
     if len(positions) >= 2 and len(positions[0]) <= 3:
         xs0 = [p[0] for p in positions[0]]
         ys0 = [p[1] for p in positions[0]]
         xs1 = [p[0] for p in positions[1]]
         if (max(xs0) - min(xs0)) < 1.0 and (max(ys0) - min(ys0)) < 1.0 and (min(xs1) - max(xs0)) > 3.5:
             positions = positions[1:]
+    return positions
 
+
+def stroke_neatness_score(rows, target: str) -> float:
+    """Return geometric neatness score (0 is ideal, negative penalizes floating/canyons/wavy strokes)."""
+    positions = _decode_clean_polylines(rows)
+    pts = [p for st in positions for p in st]
+    if not pts:
+        return -5.0
+    minx, maxx = min(p[0] for p in pts), max(p[0] for p in pts)
+    raw_w = max(0.1, maxx - minx)
+    ys_all = sorted(p[1] for p in pts)
+    core_h = max(0.6, ys_all[int(0.85 * (len(ys_all) - 1))] - ys_all[int(0.15 * (len(ys_all) - 1))])
+    meta = []
+    for st in positions:
+        sxs = [p[0] for p in st]
+        sys_ = [p[1] for p in st]
+        meta.append({'minx': min(sxs), 'maxx': max(sxs), 'maxy': max(sys_), 'h': max(sys_) - min(sys_), 'xmid': 0.5 * (min(sxs) + max(sxs))})
+
+    body = [
+        m for m in meta
+        if m['h'] >= 0.28 * core_h and not ((m['maxx'] - m['minx']) > 1.65 * max(m['h'], 0.05) and m['h'] < 0.42 * core_h)
+    ] or meta
+    n_desc = sum(1 for c in target if c in 'gjpqy')
+    n_norm = sum(1 for c in target if c.isalnum() and c not in 'gjpqy')
+    if n_desc > 0 and n_norm > 0 and len(body) >= 2:
+        ordered = sorted(body, key=lambda m: m['maxy'])
+        drop_k = min(len(ordered) - 1, max(1, round(len(ordered) * n_desc / (n_norm + n_desc))))
+        base_cands = ordered[:-drop_k]
+    else:
+        base_cands = body
+    med_bottom = statistics.median(m['maxy'] for m in base_cands)
+
+    desc_xs = [(i + 0.5) / max(1, len(target)) for i, c in enumerate(target) if c in 'gjpqy']
+    desc_tol = max(0.16, 1.4 / max(1, len(target)))
+    non_desc_devs = []
+    float_pen = 0.0
+    for m in body:
+        u = (m['xmid'] - minx) / max(raw_w, 1.0)
+        in_desc = any(abs(u - du) <= desc_tol for du in desc_xs)
+        if not in_desc:
+            non_desc_devs.append(abs(m['maxy'] - med_bottom) / core_h)
+        if m['maxy'] < med_bottom - 0.18 * core_h:
+            float_pen += (med_bottom - m['maxy']) / core_h - 0.18
+
+    baseline_mad = statistics.mean(non_desc_devs) if non_desc_devs else 0.0
+
+    canyon_pen = 0.0
+    if ' ' not in target and len(meta) >= 2:
+        sorted_m = sorted(meta, key=lambda m: m['minx'])
+        comps = [[sorted_m[0]['minx'], sorted_m[0]['maxx']]]
+        for m in sorted_m[1:]:
+            if m['minx'] <= comps[-1][1] + 0.05 * core_h:
+                comps[-1][1] = max(comps[-1][1], m['maxx'])
+            else:
+                comps.append([m['minx'], m['maxx']])
+        for a, b in zip(comps, comps[1:]):
+            gap = (b[0] - a[1]) / core_h
+            if gap > 0.30:
+                canyon_pen += gap - 0.30
+
+    width_pen = 0.0
+    if len(target) >= 3:
+        eff_chars = sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in target)
+        aspect = raw_w / core_h
+        if aspect < 0.32 * eff_chars:
+            width_pen = 0.32 * eff_chars - aspect
+        elif aspect > 1.55 * eff_chars:
+            width_pen = aspect - 1.55 * eff_chars
+
+    digit_h_pen = 0.0
+    is_numeric = any(c.isdigit() for c in target) and all(c in '0123456789.-,' for c in target)
+    if is_numeric and len(target) >= 2:
+        tall = [m['h'] for m in meta if m['h'] >= 0.35 * core_h]
+        if len(tall) >= 2:
+            med_dh = statistics.median(tall)
+            if med_dh > 0.2:
+                for dh in tall:
+                    r = dh / med_dh
+                    if r < 0.62:
+                        digit_h_pen += (0.62 - r) * 1.5
+                    elif r > 1.45:
+                        digit_h_pen += (r - 1.45) * 1.5
+
+    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen)
+
+
+def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int = 3):
+    """Decode (T, 3) [dx, dy, lift] Luhman strokes into a crisp white-background RGB PIL Image."""
+    from PIL import Image, ImageDraw
+
+    positions = _decode_clean_polylines(rows)
     pts = [p for st in positions for p in st]
     if not pts:
         return None
@@ -163,7 +254,10 @@ class WordVerifier:
                 valid_indices.append(idx)
 
         results = [
-            {'pred': '', 'mean_conf': 0.0, 'min_conf': 0.0, 'passed': False, 'exact_case': False, 'edit_sim': 0.0}
+            {
+                'pred': '', 'mean_conf': 0.0, 'min_conf': 0.0, 'passed': False,
+                'exact_case': False, 'edit_sim': 0.0, 'nar_sim': 0.0, 'neatness': -5.0, 'clean_pass': False,
+            }
             for _ in rows_list
         ]
         if not imgs:
@@ -176,16 +270,22 @@ class WordVerifier:
             tensors.append((t - 0.5) * 2.0)
         batch = self.torch.stack(tensors, dim=0)
 
+        inner = getattr(self.model, 'model', None)
+        if inner is not None and hasattr(inner, 'decode_ar'):
+            inner.decode_ar = True
+            inner.refine_iters = 1
         with self.torch.inference_mode():
             logits = self.model(batch)
             probs = logits.softmax(-1)
             preds, confs = self.model.tokenizer.decode(probs)
 
-        for idx, pred_str, conf_tensor in zip(valid_indices, preds, confs):
+        ar_pass_positions = []
+        for pos_i, (idx, pred_str, conf_tensor) in enumerate(zip(valid_indices, preds, confs)):
             c_list = conf_tensor.tolist()
             mean_c = sum(c_list) / len(c_list) if c_list else 0.0
             min_c = min(c_list) if c_list else 0.0
             passed, exact_case, sim = match_target(pred_str, target, mean_c, min_c)
+            neat = stroke_neatness_score(rows_list[idx], target)
             results[idx] = {
                 'pred': pred_str.strip(),
                 'mean_conf': mean_c,
@@ -193,7 +293,35 @@ class WordVerifier:
                 'passed': passed,
                 'exact_case': exact_case,
                 'edit_sim': sim,
+                'nar_sim': sim,
+                'neatness': neat,
+                'clean_pass': passed and (neat >= -0.85),
             }
+            if passed and len(target.strip()) >= 3:
+                ar_pass_positions.append((pos_i, idx))
+
+        # Run fast non-AR check ONLY on AR-passing candidates (>= 3 chars) to prevent LM hallucination
+        if ar_pass_positions and inner is not None and hasattr(inner, 'decode_ar'):
+            sub_batch = self.torch.stack([tensors[p] for p, _ in ar_pass_positions], dim=0)
+            try:
+                inner.decode_ar = False
+                inner.refine_iters = 0
+                with self.torch.inference_mode():
+                    nar_probs = self.model(sub_batch).softmax(-1)
+                    nar_preds, _ = self.model.tokenizer.decode(nar_probs)
+            finally:
+                inner.decode_ar = True
+                inner.refine_iters = 1
+            tgt_low = target.strip().lower()
+            is_num_tgt = any(c.isdigit() for c in tgt_low) and all(c in '0123456789.-,' for c in tgt_low)
+            nar_thresh = 0.85 if is_num_tgt else (0.66 if len(tgt_low) == 3 else 0.75)
+            for (_, orig_idx), nar_pred in zip(ar_pass_positions, nar_preds):
+                np_clean = nar_pred.strip().lower()
+                nar_sim = 1.0 - _edit_distance(np_clean, tgt_low) / max(len(np_clean), len(tgt_low), 1)
+                results[orig_idx]['nar_sim'] = nar_sim
+                if nar_sim < nar_thresh:
+                    results[orig_idx]['passed'] = False
+                    results[orig_idx]['clean_pass'] = False
         return results
 
 

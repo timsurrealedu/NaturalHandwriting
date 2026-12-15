@@ -8,7 +8,7 @@ import numpy as np
 
 from backend import references
 from backend.generation import Builder
-from backend.ocr_verifier import match_target
+from backend.ocr_verifier import match_target, stroke_neatness_score
 from backend.personal_pen import PersonalStrokePen
 from backend.schema import page_spec
 from backend.storage import Store
@@ -49,7 +49,7 @@ class OcrAndAlignmentTests(unittest.TestCase):
     def test_match_target_accepts_exact_and_ambiguous_case_pairs(self):
         accepted = [
             ('1', '1', 0.50, 0.50, True),
-            ('MFA', 'MFA', 0.80, 0.46, True),
+            ('MFA', 'MFA', 0.85, 0.60, True),
             ('Kuliah', 'Kuliah', 0.90, 0.75, True),
             ('-0.533', '-0.533', 0.92, 0.72, True),
             ('Konsekuensi', 'Konsekuensi', 0.95, 0.80, True),
@@ -113,6 +113,93 @@ class OcrAndAlignmentTests(unittest.TestCase):
             d_paths, _, d_bl = builder._neural_aligned('-', 18)
             d_h = max(p[1] for p in d_paths[0]) - min(p[1] for p in d_paths[0])
             self.assertGreater(d_bl, d_h * 0.5)
+
+    def test_pass2a_repairs_floating_and_sinking_non_descenders_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'berwenang'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # Synthetic 'berwenang': 'b' at y=4.0, sunken 'e' at y=6.0 (non-descender!),
+            # floating 'n' at y=2.0, 'a' at y=4.0, true descender 'g' at y=8.5 on right
+            bw_deltas = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 4.0), (1.5, 4.0), (1.5, 2.5), (0.0, 2.5)],   # b (bot=4.0)
+                [(2.5, 2.5), (3.5, 2.5), (2.5, 6.0), (3.8, 6.0)],               # sunken e (bot=6.0)
+                [(5.0, 0.5), (5.0, 2.0), (6.2, 0.5), (6.2, 2.0)],               # floating n (bot=2.0)
+                [(7.5, 2.2), (7.5, 4.0), (8.8, 4.0), (8.8, 2.2)],               # a (bot=4.0)
+                [(10.0, 2.2), (10.0, 4.0), (11.2, 4.0), (11.2, 8.5), (10.0, 8.5)],  # g (bot=8.5)
+            ])
+            builder._run_pen = lambda content, seed, cb: bw_deltas
+            paths, _, _ = builder._neural_aligned('berwenang', 18)
+            bots = [max(p[1] for p in st) for st in paths]
+            # Sunken 'e' and floating 'n' pulled close to 'b'/'a' baseline, while 'g' stays deep
+            self.assertLess(abs(bots[1] - bots[0]), 1.8)
+            self.assertLess(abs(bots[2] - bots[0]), 1.8)
+            self.assertGreater(bots[4], bots[0] + 3.0)
+
+    def test_pass2b_compresses_internal_canyon_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Masquerade'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # 'M' at x=[0, 2], huge canyon gap of 6.0 units before 'as' at x=[8, 12]
+            masq_deltas = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 4.0), (1.0, 2.0), (2.0, 4.0), (2.0, 0.0)],
+                [(8.0, 2.0), (8.0, 4.0), (9.5, 4.0), (9.5, 2.0)],
+                [(10.5, 2.0), (10.5, 4.0), (12.0, 4.0), (12.0, 2.0)],
+            ])
+            builder._run_pen = lambda content, seed, cb: masq_deltas
+            paths, _, _ = builder._neural_aligned('Masquerade', 18)
+            m_maxx = max(p[0] for p in paths[0])
+            a_minx = min(p[0] for p in paths[1])
+            core_h = max(p[1] for st in paths for p in st) - min(p[1] for st in paths for p in st)
+            self.assertLess((a_minx - m_maxx) / max(core_h, 1.0), 0.35)
+
+    def test_stroke_neatness_score_prefers_level_even_strokes(self):
+        clean_word = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (1.5, 4.0), (1.5, 0.0)],
+            [(2.1, 0.0), (2.1, 4.0), (3.6, 4.0), (3.6, 0.0)],
+            [(4.2, 0.0), (4.2, 4.0), (5.7, 4.0), (5.7, 0.0)],
+        ])
+        messy_word = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (1.5, 4.0), (1.5, 0.0)],
+            [(6.5, -2.0), (6.5, 1.8), (8.0, 1.8), (8.0, -2.0)],  # canyon + floating
+            [(8.6, 0.0), (8.6, 4.0), (10.1, 4.0), (10.1, 0.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_word, 'abc'), stroke_neatness_score(messy_word, 'abc'))
+
+    def test_stitch_dash_centers_vertically_without_shrinking_digits(self):
+        dash = _strokes_to_deltas([[(0.0, 2.0), (2.2, 2.0)]])
+        digits = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (1.8, 4.0), (1.8, 0.0), (0.0, 0.0)],
+            [(2.5, 0.0), (2.5, 4.0), (4.2, 4.0), (4.2, 0.0)],
+        ])
+        joined = PersonalStrokePen._stitch_subwords(dash, digits, gap=0.55)
+        pos, _, _, _, _, _ = PersonalStrokePen._decode_polylines(joined)
+        self.assertEqual(len(pos), 3)
+        dash_mid_y = 0.5 * (min(p[1] for p in pos[0]) + max(p[1] for p in pos[0]))
+        dig_mid_y = 0.5 * (min(p[1] for p in pos[1]) + max(p[1] for p in pos[1]))
+        dig_h = max(p[1] for p in pos[1]) - min(p[1] for p in pos[1])
+        self.assertAlmostEqual(dash_mid_y, dig_mid_y, delta=0.25)
+        self.assertAlmostEqual(dig_h, 4.0, delta=0.1)
+
+    def test_numeric_neatness_penalizes_mismatched_digit_heights(self):
+        even_nums = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 4.0), (1.6, 4.0), (1.6, 0.0), (0.0, 0.0)],
+            [(2.2, 0.0), (2.2, 4.0), (3.8, 4.0), (3.8, 0.0)],
+            [(4.4, 0.0), (4.4, 4.0), (6.0, 4.0), (6.0, 0.0)],
+        ])
+        squished_nums = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.0), (1.6, 5.0), (1.6, 0.0), (0.0, 0.0)],
+            [(2.2, 3.0), (2.2, 5.0), (3.4, 5.0), (3.4, 3.0)],
+            [(4.0, 3.0), (4.0, 5.0), (5.2, 5.0), (5.2, 3.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(even_nums, '0.533'), stroke_neatness_score(squished_nums, '0.533'))
 
 
 if __name__ == '__main__':

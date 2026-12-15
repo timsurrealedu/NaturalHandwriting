@@ -147,7 +147,71 @@ class Builder:
                 g_slope=max(-max_g,min(max_g,statistics.median(slopes)))
                 positions=[[(px,py-0.95*g_slope*(px-minx)) for px,py in st] for st in positions]
 
-        # 2. Pass 2: Local Gaussian baseline ribbon on already-detrended strokes
+        # 2. Pass 2a: Per-stroke floating & sinking non-descender repair (single words >= 2 chars)
+        points=[p for path in positions for p in path]
+        minx=min(p[0] for p in points); maxx=max(p[0] for p in points); span_x=maxx-minx
+        ys_det=sorted(p[1] for p in points)
+        core_h=max(1.0,ys_det[int(.85*(len(ys_det)-1))]-ys_det[int(.15*(len(ys_det)-1))])
+        stroke_meta=_meta(positions)
+        non_tiny=[s for s in stroke_meta if s['h']>=0.28*core_h] or stroke_meta
+        base_cands=_baseline_strokes(non_tiny,lambda s:s['maxy'])
+        med_bottom=statistics.median(s['maxy'] for s in base_cands)
+        if is_single_word and len(content)>=2 and len(stroke_meta)>=2 and span_x>1.0:
+            desc_xs=[(i+0.5)/len(content) for i,c in enumerate(content) if c in 'gjpqy']
+            desc_tol=max(0.16,1.4/max(1,len(content)))
+            is_aux_list=[
+                (s['h']<0.28*core_h) or ((s['maxx']-s['minx'])>1.65*max(s['h'],0.05) and s['h']<0.42*core_h)
+                for s in stroke_meta
+            ]
+            shifts=[0.0]*len(stroke_meta)
+            for idx_s,(s,is_aux) in enumerate(zip(stroke_meta,is_aux_list)):
+                if is_aux:
+                    continue
+                if s['maxy']<med_bottom-0.16*core_h:
+                    shifts[idx_s]=0.82*(med_bottom-s['maxy'])
+                elif s['maxy']>med_bottom+0.22*core_h:
+                    u=(s['xmid']-minx)/max(span_x,1.0)
+                    if not desc_xs or all(abs(u-du)>desc_tol for du in desc_xs):
+                        shifts[idx_s]=0.85*(med_bottom-s['maxy'])
+            for idx_s,(s,is_aux) in enumerate(zip(stroke_meta,is_aux_list)):
+                if not is_aux:
+                    continue
+                cands_ov=[
+                    (abs(s['xmid']-b['xmid']),shifts[bi])
+                    for bi,(b,b_aux) in enumerate(zip(stroke_meta,is_aux_list))
+                    if not b_aux and (b['minx']-0.35)<=s['xmid']<=(b['maxx']+0.35)
+                ]
+                if cands_ov:
+                    shifts[idx_s]=min(cands_ov,key=lambda t:t[0])[1]
+            if any(abs(sh)>1e-6 for sh in shifts):
+                positions=[[(px,py+sh) for px,py in st] for st,sh in zip(positions,shifts)]
+
+        # Pass 2b: Intra-word horizontal gap compression (eliminates canyons like M asquerade)
+        if is_single_word and len(content)>=2 and len(positions)>=2:
+            stroke_meta=_meta(positions)
+            indexed=sorted(enumerate(stroke_meta),key=lambda t:t[1]['minx'])
+            comps=[]
+            for orig_i,m in indexed:
+                if not comps or m['minx']>comps[-1]['maxx']+0.05*core_h:
+                    comps.append({'indices':[orig_i],'minx':m['minx'],'maxx':m['maxx']})
+                else:
+                    comps[-1]['indices'].append(orig_i)
+                    comps[-1]['maxx']=max(comps[-1]['maxx'],m['maxx'])
+            if len(comps)>=2:
+                comp_shift=[0.0]*len(positions)
+                cum_shift=0.0
+                prev_maxx=comps[0]['maxx']
+                for comp in comps[1:]:
+                    gap_x=comp['minx']-prev_maxx
+                    if gap_x>0.26*core_h:
+                        cum_shift+=(gap_x-0.18*core_h)
+                    for orig_i in comp['indices']:
+                        comp_shift[orig_i]=cum_shift
+                    prev_maxx=comp['maxx']
+                if cum_shift>1e-6:
+                    positions=[[(px-sh,py) for px,py in st] for st,sh in zip(positions,comp_shift)]
+
+        # Pass 2c: Tighter Local Gaussian baseline ribbon
         points=[p for path in positions for p in path]
         minx=min(p[0] for p in points); maxx=max(p[0] for p in points); span_x=maxx-minx
         ys_det=sorted(p[1] for p in points)
@@ -162,8 +226,8 @@ class Builder:
         if len(anchors)>=3 and span_x>4.0:
             sigma_x=max(3.5,min(10.0,core_h*1.6))
             b_ref=statistics.median(a['maxy'] for a in anchors)
-            level_strength=0.92 if self.spec['paper']['style']=='lined' else 0.88
-            max_resid=0.14*core_h
+            level_strength=0.94 if self.spec['paper']['style']=='lined' else 0.91
+            max_resid=0.09*core_h
             def local_b(px):
                 num,den=0.0,0.0
                 for a in anchors:
@@ -242,11 +306,12 @@ class Builder:
             positions=[[(px,(true_baseline+(py-true_baseline)*ratio) if py>true_baseline else py) for px,py in st] for st in positions]
 
         raw_w=max(maxx-minx,.01)
-        scale_x=scale_y*1.12
+        is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
+        scale_x=scale_y*(1.16 if is_numeric else 1.12)
         eff_chars=sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in content)
-        min_adv=eff_chars*height*0.36
+        min_adv=eff_chars*height*(0.42 if is_numeric else 0.36)
         if raw_w*scale_x<min_adv and raw_w>0.5:
-            scale_x=min(scale_y*1.30,min_adv/raw_w)
+            scale_x=min(scale_y*(1.35 if is_numeric else 1.30),min_adv/raw_w)
 
         scaled_paths=[[((px-minx)*scale_x,(py-miny)*scale_y) for px,py in path] for path in positions]
         if content.strip()=='-':
@@ -434,11 +499,11 @@ class Builder:
             for i in (0,2,4,6,8,10):
                 px=620*i/10
                 value=xmin+(xmax-xmin)*i/10
-                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+14,11,50)
+                self.write_run(f'{value:.3g}',x+px-10,y+axis_y+14,12.5,56)
             for i in (1,2,4,5):
                 py=240*i/6
                 value=ymax-(ymax-ymin)*i/6
-                self.write_run(f'{value:.3g}',x+axis_x+10,y+py-5,11,50)
+                self.write_run(f'{value:.3g}',x+axis_x+10,y+py-6,12.5,56)
         self.mapping[-1]['plotRange']=geometry['range']
         self.y+=285
 

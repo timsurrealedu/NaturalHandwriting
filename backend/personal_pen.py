@@ -145,22 +145,34 @@ class PersonalStrokePen:
         import statistics
         import numpy as np
         right_clean = cls._strip_leading_dot_rows(right_rows)
-        l_pos, _, _, lx_max, l_base, (lx_end, ly_end) = cls._decode_polylines(left_rows)
+        l_pos, _, l_minx, lx_max, l_base, (lx_end, ly_end) = cls._decode_polylines(left_rows)
         r_pos, _, _, _, _, _ = cls._decode_polylines(right_clean)
         right_adj = np.array(right_clean, dtype=np.float32, copy=True)
+        l_h = 0.0
+        r_h = 0.0
         if l_pos and r_pos:
             l_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in l_pos]
             r_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in r_pos]
             l_h = statistics.median([h for h in l_hs if h > 0.4] or l_hs)
             r_h = statistics.median([h for h in r_hs if h > 0.4] or r_hs)
-            if l_h > 0.5 and r_h > 0.5:
+            if l_h >= 2.0 and r_h >= 2.0:
                 ratio = r_h / l_h
                 if ratio < 0.82 or ratio > 1.22:
                     sc = max(0.80, min(1.25, l_h / r_h))
                     right_adj[:, :2] *= sc
-        _, (rx0, ry0), rx_min, _, r_base, _ = cls._decode_polylines(right_adj)
+        r_pos_adj, (rx0, ry0), rx_min, _, r_base, _ = cls._decode_polylines(right_adj)
         dx0 = (lx_max + gap) - rx_min - lx_end + rx0
-        dy0 = ly_end - ry0 - (l_base - r_base)
+        l_pts = [p for st in l_pos for p in st]
+        r_pts = [p for st in r_pos_adj for p in st]
+        l_span_y = (max(p[1] for p in l_pts) - min(p[1] for p in l_pts)) if l_pts else 0.0
+        l_span_x = (lx_max - l_minx) if l_pts else 0.0
+        r_span_y = (max(p[1] for p in r_pts) - min(p[1] for p in r_pts)) if r_pts else 0.0
+        if l_pts and r_pts and l_span_y < 1.2 and l_span_x > 1.5 * max(l_span_y, 0.1) and r_span_y >= 2.0:
+            l_mid_y = 0.5 * (min(p[1] for p in l_pts) + max(p[1] for p in l_pts))
+            r_mid_y = 0.5 * (min(p[1] for p in r_pts) + max(p[1] for p in r_pts))
+            dy0 = ly_end - ry0 - (l_mid_y - r_mid_y)
+        else:
+            dy0 = ly_end - ry0 - (l_base - r_base)
         right_adj[0, 0] = dx0
         right_adj[0, 1] = dy0
         right_adj[0, 2] = 1.0
@@ -296,11 +308,14 @@ class PersonalStrokePen:
 
             def _rank(attn_score, ver):
                 return (
-                    (10.0 if ver['passed'] else 0.0)
+                    (12.0 if ver.get('clean_pass') else (8.0 if ver['passed'] else 0.0))
                     + (2.0 if ver['exact_case'] else 0.0)
-                    + 2.5 * ver['mean_conf']
+                    + 1.8 * ver['mean_conf']
+                    + 3.0 * ver['min_conf']
+                    + 1.5 * ver.get('nar_sim', ver['edit_sim'])
                     + 3.0 * ver['edit_sim']
-                    + 0.35 * attn_score
+                    + 1.2 * ver.get('neatness', 0.0)
+                    + 0.30 * attn_score
                 )
 
             if len(text) == 1:
@@ -350,26 +365,27 @@ class PersonalStrokePen:
                     self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
                 return best_rows
 
-            # Round 1: B=4 parallel candidates
+            # Round 1: B=6 parallel candidates
             cands1 = self._sample_batch(
-                text, [seed, seed + 1009, seed + 2017, seed + 3037],
+                text, [seed + j * 1009 for j in range(6)],
                 cfg_scale=self.cfg_scale, steps_mult=1.0, cancel=cancel, progress=progress, style_index=base_idx,
             )
             vers1 = verifier.verify_batch([c[0] for c in cands1], text)
             best_rows, best_ver, best_rank = cands1[0][0], vers1[0], _rank(cands1[0][1], vers1[0])
-            passing1 = []
+            passing_all = []
             for (rows, attn_sc, _), ver in zip(cands1, vers1):
                 rk = _rank(attn_sc, ver)
                 if rk > best_rank:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
-                    passing1.append((rk, rows))
-            if passing1:
+                    passing_all.append((rk, ver, rows))
+            clean1 = [t for t in passing_all if t[1].get('clean_pass')]
+            if clean1:
                 if _depth == 0:
                     self.stats['r1_pass'] += 1
-                return max(passing1, key=lambda t: t[0])[1]
+                return max(clean1, key=lambda t: t[0])[2]
 
-            # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
+            # Round 2: B=6 adaptive steps_mult + sharper CFG + shifted style anchor
             pred_lens = [len(v['pred']) for v in vers1 if v['pred']]
             med_len = statistics.median(pred_lens) if pred_lens else len(text)
             if med_len < len(text):
@@ -380,21 +396,20 @@ class PersonalStrokePen:
                 steps_mult = 1.04
             alt_style = (base_idx + 1) % max(1, len(self.styles))
             cands2 = self._sample_batch(
-                text, [seed + 4051, seed + 5077, seed + 6089, seed + 7103],
+                text, [seed + 6053 + j * 1009 for j in range(6)],
                 cfg_scale=min(2.4, self.cfg_scale + 0.35), steps_mult=steps_mult, cancel=cancel, progress=progress, style_index=alt_style,
             )
             vers2 = verifier.verify_batch([c[0] for c in cands2], text)
-            passing2 = []
             for (rows, attn_sc, _), ver in zip(cands2, vers2):
                 rk = _rank(attn_sc, ver)
                 if rk > best_rank:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
-                    passing2.append((rk, rows))
-            if passing2:
+                    passing_all.append((rk, ver, rows))
+            if passing_all:
                 if _depth == 0:
-                    self.stats['r2_pass'] += 1
-                return max(passing2, key=lambda t: t[0])[1]
+                    self.stats['r2_pass' if len([t for t in passing_all if t[1].get('clean_pass')]) or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
+                return max(passing_all, key=lambda t: t[0])[2]
 
             # Round 2b: Style sweep over additional style anchors before splitting
             sweep_cfgs = [(2, 2.15, 1.0, 8111)] if _depth > 0 else [
