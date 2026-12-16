@@ -182,6 +182,36 @@ class RenderCliTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertEqual(len(payload["profiles"]), 2)
 
+    def test_render_page_png_antialiasing_and_pressure_key(self):
+        from PIL import Image
+
+        page = {
+            "id": "aa-page",
+            "paper": {"style": "dot", "spacing": 24, "color": "#fcfcf9", "lineColor": "#dce3ec"},
+            "strokes": [
+                {
+                    "id": "diag",
+                    "color": "#1e293b",
+                    "width": 1.6,
+                    "opacity": 1.0,
+                    "points": [
+                        {"x": 40.0, "y": 40.0, "p": 0.2, "t": 0},
+                        {"x": 85.0, "y": 65.0, "p": 0.9, "t": 20},
+                        {"x": 130.0, "y": 55.0, "p": 0.5, "t": 40},
+                    ],
+                }
+            ],
+        }
+        out_png = self.root / "aa.png"
+        render_handwriting.render_page_png(page, out_png, scale=2.0)
+        img = Image.open(out_png)
+        crop = img.crop((70, 70, 270, 145))
+        colors = {crop.getpixel((x, y)) for x in range(crop.width) for y in range(crop.height)}
+        bg = (252, 252, 249)
+        ink = (30, 41, 59)
+        midtones = [c for c in colors if c != bg and c != ink]
+        self.assertGreater(len(midtones), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

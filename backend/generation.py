@@ -12,6 +12,15 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import marks
+from .layout import (
+    LayoutSlot,
+    analyze_block,
+    diagram_bbox,
+    plan_bands,
+    slot_for_profile,
+    table_natural_width,
+    tree_natural_size,
+)
 from .neural import CHARS, EngineUnavailable, NeuralPen
 from .personal_pen import PersonalStrokePen, has_personal_checkpoint, personal_checkpoint_path
 from .plots import plot_segments
@@ -840,7 +849,10 @@ class Builder:
             max_width=max(1,max_width-portion_width)
         return x-start_x
 
-    def paragraph(self,block):
+    def paragraph(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0)
+        base_x=slot.x
+        avail_w=slot.width
         size=self.style.get('height',18)*(1.45 if block['kind']=='heading' else 1)
         is_lined=self.spec['paper']['style']=='lined'
         spacing=max(self.spec['paper']['spacing'],size*(1.32 if is_lined else 1.48))
@@ -851,8 +863,9 @@ class Builder:
         elif self.spec['paper']['style']=='grid' and spacing<=28:
             rule=self.spec['paper']['spacing']
             spacing=math.ceil(spacing/rule)*rule
-        limit=min(85,max(12,int(670/(size*.64))))
-        margin_jit=0.0 if is_lined else self.layout_style.get('margin_jitter',4.0)*self.style.get('variation',.65)
+        limit=min(85,max(10,int((avail_w-12.0)/(size*.64))))
+        use_jit=(not is_lined) and avail_w>=500.0
+        margin_jit=self.layout_style.get('margin_jitter',4.0)*self.style.get('variation',.65) if use_jit else 0.0
         line_jit=0.0 if is_lined else self.layout_style.get('line_spacing_jitter',2.0)*self.style.get('variation',.65)
         for paragraph in block['text'].split('\n'):
             if not paragraph:
@@ -863,17 +876,24 @@ class Builder:
                 indent=len(content)-len(content.lstrip(' '))
                 dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                 dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
-                start_x=max(24.0,52+dx+indent*size*.55)
+                start_x=max(24.0,base_x+dx+indent*size*.55)
                 target_bl=self.y if is_lined else (self.y-size*.15+dy)
                 row_sp=self.spec['paper']['spacing'] if self.spec['paper']['style'] in ('lined','grid') else None
-                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,690-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
+                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,avail_w-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
                 self.y+=spacing+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
         if block['kind']=='heading':
             self.y+=6
 
-    def equation(self,block):
-        scale=min(1,690/max(1,block['width']),900/max(1,block['height']))
+    def equation(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0)
+        scale=min(1,slot.width/max(1,block['width']),900/max(1,block['height']))
         height=block['height']*scale
+        eq_w=block['width']*scale
+        base_x=slot.x
+        if slot.align=='center':
+            base_x+=max(0.0,(slot.width-eq_w)*0.5)
+        elif slot.align=='right':
+            base_x+=max(0.0,slot.width-eq_w)
         self.ensure_space(height+24)
         y=self.y
         overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.5
@@ -883,16 +903,16 @@ class Builder:
         for idx_s,tok in enumerate(tokens):
             if tok['rule'] or tok['text'].strip()!='√':
                 continue
-            sx,sy=52+tok['x']*scale,y+tok['y']*scale
+            sx,sy=base_x+tok['x']*scale,y+tok['y']*scale
             sw,sh=max(.8,tok['width']*scale),max(1,tok['height']*scale)
             best_r=None
             for idx_r,rtok in enumerate(tokens):
                 if idx_r in consumed_rules or not rtok['rule']:
                     continue
-                rx,ry=52+rtok['x']*scale,y+rtok['y']*scale
+                rx,ry=base_x+rtok['x']*scale,y+rtok['y']*scale
                 rw=max(.8,rtok['width']*scale)
                 if (sx+sw*0.40)<=rx<=(sx+sw+8.0) and (sy-4.0)<=ry<=(sy+sh*0.30) and rw>1.0:
-                    if best_r is None or abs(rx-(sx+sw))<abs((52+tokens[best_r]['x']*scale)-(sx+sw)):
+                    if best_r is None or abs(rx-(sx+sw))<abs((base_x+tokens[best_r]['x']*scale)-(sx+sw)):
                         best_r=idx_r
             if best_r is not None:
                 consumed_rules.add(best_r)
@@ -902,11 +922,11 @@ class Builder:
             self.check()
             if idx_t in consumed_rules:
                 continue
-            x,top=52+token['x']*scale,y+token['y']*scale
+            x,top=base_x+token['x']*scale,y+token['y']*scale
             w,h=max(.8,token['width']*scale),max(1,token['height']*scale)
             if idx_t in paired_rules:
                 rtok=tokens[paired_rules[idx_t]]
-                rx,ry=52+rtok['x']*scale,y+rtok['y']*scale
+                rx,ry=base_x+rtok['x']*scale,y+rtok['y']*scale
                 rw=max(.8,rtok['width']*scale)
                 rule_right=max(x+w*0.95,rx+rw)
                 bar_y=min(top+0.22*h,max(top,ry))
@@ -931,18 +951,46 @@ class Builder:
                         self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
         self.y+=height+24
 
-    def plot(self,block):
-        self.ensure_space(285)
-        geometry=plot_segments(block,620,240)
-        x,y=64,self.y
+    def plot(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0,plot_classic=True)
+        labels=bool(block.get('labels'))
+        if slot.plot_classic:
+            plot_w,plot_h=620.0,240.0
+            x=64.0
+            x_divs,y_divs=10,6
+            x_label_indices=(0,2,4,6,8,10)
+            label_size=12.5
+            end_gap=45.0
+        else:
+            plot_w=max(180.0,min(620.0,slot.width-(28.0 if labels else 14.0)))
+            plot_h=max(125.0,min(230.0,round(plot_w*(0.56 if plot_w<=380.0 else 0.46))))
+            x_pad=14.0 if labels else 7.0
+            slack=max(0.0,slot.width-(plot_w+2.0*x_pad))
+            align_off=slack*0.5 if slot.align=='center' else (slack if slot.align=='right' else 0.0)
+            x=slot.x+x_pad+align_off
+            if plot_w>=460.0:
+                x_divs,x_label_indices=10,(0,2,4,6,8,10)
+            elif plot_w>=300.0:
+                x_divs,x_label_indices=6,(0,2,4,6)
+            else:
+                x_divs,x_label_indices=4,(0,2,4)
+            y_divs=6 if plot_h>=200.0 else 4
+            label_size=11.0 if plot_w<380.0 else 12.5
+            end_gap=40.0 if labels else 26.0
+        self.ensure_space(plot_h+end_gap)
+        geometry=plot_segments(block,plot_w,plot_h)
+        y=self.y
         var=self.style.get('variation',.65)
         intensity=max(0.0,min(1.6,var/0.65))
         base_w=self.style.get('width',1.1)
         overshoot=self.layout_style.get('overshoot',1.4)*var
-        local_bounds=(-x+8.0,786.0-x,-y+8.0,1115.0-y)
+        if slot.plot_classic:
+            local_bounds=(-x+8.0,786.0-x,-y+8.0,1115.0-y)
+        else:
+            local_bounds=(max(8.0,slot.x-6.0)-x,min(786.0,slot.x+slot.width+6.0)-x,-y+8.0,1115.0-y)
         xmin,xmax,ymin,ymax=geometry['range']
-        axis_y=240-(0-ymin)/(ymax-ymin)*240 if ymin<=0<=ymax else 240
-        axis_x=(0-xmin)/(xmax-xmin)*620 if xmin<=0<=xmax else 0
+        axis_y=plot_h-(0-ymin)/(ymax-ymin)*plot_h if ymin<=0<=ymax else plot_h
+        axis_x=(0-xmin)/(xmax-xmin)*plot_w if xmin<=0<=xmax else 0
 
         x_axis_raw,y_axis_raw=geometry['axes'][0],geometry['axes'][1]
         x_axis_path=marks.sketchy_axis(x_axis_raw[0],x_axis_raw[-1],self.rng,variation=var,overshoot=overshoot,bounds=local_bounds)
@@ -950,13 +998,13 @@ class Builder:
         self.emit(x_axis_path,x,y,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.90,1.08),pressure_variation=2.3)
         self.emit(y_axis_path,x,y,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.90,1.08),pressure_variation=2.3)
 
-        for i in range(1,10):
-            px=620*i/10+self.rng.uniform(-1.5,1.5)*intensity
+        for i in range(1,x_divs):
+            px=plot_w*i/x_divs+self.rng.uniform(-1.5,1.5)*intensity
             ay=marks.sample_axis(x_axis_path,px,axis=0)
             self.emit(marks.sketchy_tick(px,ay,True,self.rng,var),x,y,variation=False,pin=False,
                       stroke_width=base_w*self.rng.uniform(0.85,1.12),pressure_variation=1.6)
-        for i in range(1,6):
-            py=240*i/6+self.rng.uniform(-1.5,1.5)*intensity
+        for i in range(1,y_divs):
+            py=plot_h*i/y_divs+self.rng.uniform(-1.5,1.5)*intensity
             ax=marks.sample_axis(y_axis_path,py,axis=1)
             self.emit(marks.sketchy_tick(ax,py,False,self.rng,var),x,y,variation=False,pin=False,
                       stroke_width=base_w*self.rng.uniform(0.85,1.12),pressure_variation=1.6)
@@ -976,46 +1024,64 @@ class Builder:
                 self.emit(curved,x,y,variation=False,pin=False,
                           stroke_width=base_w*self.rng.uniform(1.02,1.15),pressure_variation=2.4)
 
-        if block.get('labels'):
+        if labels:
             x_end_x=x+x_axis_path[-1][0]
             x_end_y=y+x_axis_path[-1][1]
-            self.write_run('x',min(772.0,x_end_x+self.rng.uniform(3.0,7.0)*intensity),
-                           x_end_y-8.0+self.rng.uniform(-2.0,2.0)*intensity,12.0+self.rng.uniform(-0.8,0.8)*intensity,16)
+            max_lbl_x=772.0 if slot.plot_classic else min(772.0,slot.x+slot.width-12.0)
+            self.write_run('x',min(max_lbl_x,x_end_x+self.rng.uniform(3.0,7.0)*intensity),
+                           x_end_y-8.0+self.rng.uniform(-2.0,2.0)*intensity,11.5+self.rng.uniform(-0.8,0.8)*intensity,16)
             y_top_pt=min(y_axis_path,key=lambda pt:pt[1])
             self.write_run('y',x+y_top_pt[0]+10.0+self.rng.uniform(-2.0,2.5)*intensity,
                            max(10.0,y+y_top_pt[1]-14.0+self.rng.uniform(-2.0,1.5)*intensity),
-                           12.0+self.rng.uniform(-0.8,0.8)*intensity,16)
-            for i in (0,2,4,6,8,10):
-                px=620*i/10
+                           11.5+self.rng.uniform(-0.8,0.8)*intensity,16)
+            for i in x_label_indices:
+                px=plot_w*i/x_divs
                 ay=marks.sample_axis(x_axis_path,px,axis=0)
-                value=xmin+(xmax-xmin)*i/10
-                lh=12.5+self.rng.uniform(-0.8,0.9)*intensity
-                lx=x+px-10.0+self.rng.uniform(-2.6,2.6)*intensity
-                ly=y+ay+14.0+self.rng.uniform(-1.6,2.2)*intensity
-                self.write_run(f'{value:.3g}',lx,ly,lh,56)
-            for i in range(1,6):
-                py=240*i/6
+                value=xmin+(xmax-xmin)*i/x_divs
+                lh=label_size+self.rng.uniform(-0.8,0.9)*intensity
+                lx=x+px-10.0+self.rng.uniform(-2.2,2.2)*intensity
+                if not slot.plot_classic:
+                    lx=max(slot.x,min(slot.x+slot.width-34.0,lx))
+                ly=y+ay+13.0+self.rng.uniform(-1.4,2.0)*intensity
+                self.write_run(f'{value:.3g}',lx,ly,lh,48)
+            for i in range(1,y_divs):
+                py=plot_h*i/y_divs
                 if abs(py-axis_y)<=14:
                     continue
                 ax=marks.sample_axis(y_axis_path,py,axis=1)
-                value=ymax-(ymax-ymin)*i/6
-                lh=12.5+self.rng.uniform(-0.8,0.9)*intensity
-                lx=x+ax+10.0+self.rng.uniform(-1.8,2.6)*intensity
-                ly=y+py-6.0+self.rng.uniform(-1.8,1.8)*intensity
-                self.write_run(f'{value:.3g}',lx,ly,lh,56)
-        self.mapping[-1]['plotRange']=geometry['range']
-        self.y+=285
+                value=ymax-(ymax-ymin)*i/y_divs
+                lh=label_size+self.rng.uniform(-0.8,0.9)*intensity
+                lx=x+ax+10.0+self.rng.uniform(-1.6,2.2)*intensity
+                ly=y+py-6.0+self.rng.uniform(-1.6,1.6)*intensity
+                self.write_run(f'{value:.3g}',lx,ly,lh,48)
+        self.mapping[self.block_index]['plotRange']=geometry['range']
+        self.y+=plot_h+end_gap
 
-    def diagram(self,block):
-        required=max(max(e['y'],e['y']+e['height']) for e in block['elements'])+32
-        self.ensure_space(required)
-        x,y=52,self.y
+    def diagram(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0)
+        min_x,min_y,max_x,max_y=slot.content_bbox or diagram_bbox(block)
+        cw,ch=max(1.0,max_x-min_x),max(1.0,max_y-min_y)
+        native=(slot.x<=52.1 and slot.width>=680.0 and min_x<=40.0 and min_y<=40.0 and max_x<=690.0 and slot.align=='left')
+        if native:
+            required=max(max(e['y'],e['y']+e['height']) for e in block['elements'])+32
+            self.ensure_space(required)
+            x,y,s,dx_shift,dy_shift=52.0,self.y,1.0,0.0,0.0
+            draw_w=690.0
+        else:
+            s=min(1.0,slot.width/cw)
+            draw_w=cw*s
+            required=ch*s+22.0
+            self.ensure_space(required)
+            slack=max(0.0,slot.width-draw_w)
+            align_off=slack*0.5 if slot.align=='center' else (slack if slot.align=='right' else 0.0)
+            x,y=slot.x+align_off,self.y
+            dx_shift,dy_shift=-min_x,-min_y
         overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
         roundness=self.layout_style.get('corner_roundness',.25)
         for element in block['elements']:
             self.check()
-            px,py=element['x'],element['y']
-            w,h=element['width'],element['height']
+            px,py=(element['x']+dx_shift)*s,(element['y']+dy_shift)*s
+            w,h=element['width']*s,element['height']*s
             shape=element['shape']
             if shape=='circle':
                 paths=[marks.sketchy_ellipse(px+w/2,py+h/2,w/2,abs(h)/2,self.rng,overshoot)]
@@ -1051,23 +1117,31 @@ class Builder:
                 self.emit(path, x, y, pin=is_connector, overshoot=0.0 if is_connector else overshoot*.7)
             if element.get('label'):
                 lbl=element['label']
+                avail_lbl=max(36.0,(slot.x+slot.width)-(x+px)) if not native else max(40.0,685-px)
                 if shape in ('rectangle','rounded','circle','diamond'):
-                    l_size=min(15.0,max(11.0,abs(h)*0.36))
+                    l_size=min(15.0,max(10.5,abs(h)*0.36))
                     est_w=min(max(30.0,w-16.0),len(lbl)*l_size*0.52)
                     lx=x+px+max(8.0,(w-est_w)*0.5)
                     bl_y=y+py+abs(h)*0.5+l_size*0.30
-                    self.write_run(lbl,lx,bl_y-l_size,l_size,min(685-px,max(40,w-16)),baseline_y=bl_y)
+                    self.write_run(lbl,lx,bl_y-l_size,l_size,min(avail_lbl,max(40,w-16)),baseline_y=bl_y)
                 else:
-                    self.write_run(lbl,x+px+5,y+py+5,14,min(685-px,max(50,w-10)))
+                    self.write_run(lbl,x+px+5,y+py+5,max(11.0,min(14.0,14.0*s if s<0.85 else 14.0)),min(avail_lbl,max(50,w-10)))
         self.y+=required
 
-    def table(self,block):
+    def table(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0)
         headers=block.get('headers') or []
         rows=block['rows']
         col_count=len(rows[0])
         borders=block.get('borders') or self.layout_style.get('table_borders','open')
         overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)
-        table_w=684.0
+        nat_w=table_natural_width(block,self.style)
+        if slot.plot_classic or slot.span=='full' or len(rows)>8:
+            table_w=min(684.0,slot.width)
+        else:
+            table_w=min(slot.width,max(190.0,nat_w))
+        slack=max(0.0,slot.width-table_w)
+        left_x=slot.x+(slack*0.5 if slot.align=='center' else (slack if slot.align=='right' else 0.0))
         weights=block.get('columnWidths')
         if not weights:
             weights=[]
@@ -1076,7 +1150,7 @@ class Builder:
                 weights.append(max(5,longest))
         total_w=sum(weights)
         col_widths=[table_w*w/total_w for w in weights]
-        col_xs=[52.0]
+        col_xs=[left_x]
         for cw in col_widths[:-1]:col_xs.append(col_xs[-1]+cw)
         text_size=max(12.0,min(17.0,self.style.get('height',18)*.88))
 
@@ -1098,14 +1172,14 @@ class Builder:
                         self.write_run(line_text,cx,row_y+6.0+l_idx*(text_size*1.32),text_size,max(20.0,col_widths[c_idx]-14.0))
 
         def draw_h_rule(y_pos,double=False):
-            self.emit(marks.line((52.0,y_pos),(52.0+table_w,y_pos)),0,0,pin=False,overshoot=overshoot)
+            self.emit(marks.line((left_x,y_pos),(left_x+table_w,y_pos)),0,0,pin=False,overshoot=overshoot)
             if double:
-                self.emit(marks.line((53.0,y_pos+3.0),(51.0+table_w,y_pos+2.5)),0,0,pin=False,overshoot=overshoot*.6)
+                self.emit(marks.line((left_x+1.0,y_pos+3.0),(left_x-1.0+table_w,y_pos+2.5)),0,0,pin=False,overshoot=overshoot*.6)
 
         def draw_v_rules(y_top,y_bot,include_outer):
             indices=range(col_count+1) if include_outer else range(1,col_count)
             for idx in indices:
-                vx=52.0+table_w if idx==col_count else col_xs[idx]
+                vx=left_x+table_w if idx==col_count else col_xs[idx]
                 vx+=self.rng.uniform(-1.0,1.0)
                 self.emit(marks.line((vx,y_top),(vx,y_bot)),0,0,pin=False,overshoot=overshoot)
 
@@ -1147,7 +1221,8 @@ class Builder:
             draw_v_rules(section_top,self.y,borders=='full')
         self.y+=14.0
 
-    def tree(self,block):
+    def tree(self,block,slot=None):
+        slot=slot or LayoutSlot(0,52.0,690.0)
         root=copy.deepcopy(block['root'])
         orientation=block.get('orientation') or self.layout_style.get('tree_orientation','top-down')
         node_shape=block.get('nodeShape') or self.layout_style.get('tree_node_shape','underline')
@@ -1165,38 +1240,41 @@ class Builder:
         measure(root)
         total_leaves=max(1,root['_leaves'])
         max_depth=max(1,root['_depth'])
+        nat_w,_=tree_natural_size(block,self.layout_style)
+        span_w=min(680.0,slot.width) if (slot.plot_classic or slot.span=='full') else min(slot.width,nat_w)
+        slack=max(0.0,slot.width-span_w)
+        left_x=slot.x+(slack*0.5 if slot.align=='center' else (slack if slot.align=='right' else 0.0))
 
         if orientation=='top-down':
-            level_h=min(108.0,max(68.0,620.0/max(1,max_depth)))
-            total_h=max(140.0,max_depth*level_h+20.0)
+            level_h=min(84.0,max(56.0,420.0/max(1,max_depth)))
+            total_h=max(120.0,max_depth*level_h+20.0)
             self.ensure_space(min(980.0,total_h))
             origin_y=self.y+26.0
-            span_w=680.0
-            node_w=min(138.0,max(66.0,span_w/max(1.4,total_leaves*1.08)))
+            node_w=min(138.0,max(60.0,span_w/max(1.4,total_leaves*1.08)))
             node_h=30.0
             def place(node,x0,x1,depth):
                 cx=(x0+x1)*.5+self.rng.uniform(-4.0,4.0)*self.style.get('variation',.65)
                 cy=origin_y+depth*level_h+self.rng.uniform(-2.5,2.5)*self.style.get('variation',.65)
-                node['_pos']=(max(52+node_w*.5,min(742-node_w*.5,cx)),min(1055.0,cy))
+                node['_pos']=(max(left_x+node_w*.5,min(left_x+span_w-node_w*.5,cx)),min(1055.0,cy))
                 cur=x0
                 for child in node.get('children') or []:
                     cw=(x1-x0)*(child['_leaves']/node['_leaves'])
                     place(child,cur,cur+cw,depth+1)
                     cur+=cw
-            place(root,52.0,52.0+span_w,0)
+            place(root,left_x,left_x+span_w,0)
             used_h=max_depth*level_h+24.0
         else:
-            row_h=min(68.0,max(42.0,780.0/total_leaves))
-            total_h=max(120.0,total_leaves*row_h+20.0)
+            row_h=min(60.0,max(40.0,620.0/total_leaves))
+            total_h=max(110.0,total_leaves*row_h+20.0)
             self.ensure_space(min(980.0,total_h))
             origin_y=self.y+18.0
-            level_w=min(180.0,650.0/max(1,max_depth))
-            node_w=min(134.0,max(64.0,level_w*.78))
+            level_w=min(172.0,max(70.0,(span_w-20.0)/max(1,max_depth)))
+            node_w=min(134.0,max(58.0,level_w*.78))
             node_h=28.0
             def place_lr(node,y0,y1,depth):
-                cx=52.0+node_w*.5+depth*level_w+self.rng.uniform(-3.0,3.0)*self.style.get('variation',.65)
+                cx=left_x+node_w*.5+depth*level_w+self.rng.uniform(-3.0,3.0)*self.style.get('variation',.65)
                 cy=(y0+y1)*.5+self.rng.uniform(-3.0,3.0)*self.style.get('variation',.65)
-                node['_pos']=(min(742-node_w*.5,cx),min(1055.0,cy))
+                node['_pos']=(min(left_x+span_w-node_w*.5,cx),min(1055.0,cy))
                 cur=y0
                 for child in node.get('children') or []:
                     ch=(y1-y0)*(child['_leaves']/node['_leaves'])
@@ -1249,31 +1327,66 @@ class Builder:
         render_node(root)
         self.y+=used_h
 
-    def build(self):
-        for index,block in enumerate(self.spec['blocks']):
-            self.check()
-            self.block_index=index
-            derived=int.from_bytes(hashlib.sha256(f'{self.seed}:{block["id"]}'.encode()).digest()[:4],'big')
-            block_seed=self.block_seeds.setdefault(block['id'],derived)
-            self.rng=random.Random(block_seed)
-            self.mapping.append({'id':block['id'],'kind':block['kind'],'pages':[],'strokeIds':[],
-                                 'layoutStart':{'page':len(self.pages)-1,'y':self.y,'t':self.clock}})
-            before={page['id']:len(page['strokes']) for page in self.pages}
-            self.progress(index,f'Preparing block {index+1}',0)
-            if block['kind'] in ('text','heading'):self.paragraph(block)
-            elif block['kind']=='math':self.equation(block)
-            elif block['kind']=='plot':self.plot(block)
-            elif block['kind']=='table':self.table(block)
-            elif block['kind']=='tree':self.tree(block)
-            else:self.diagram(block)
-            for page in self.pages:
-                created=page['strokes'][before.get(page['id'],0):]
-                if created:
-                    self.mapping[-1]['pages'].append(page['id'])
-                    self.mapping[-1]['strokeIds'].extend(stroke['id'] for stroke in created)
+    def _render_block(self,index,block,slot):
+        self.check()
+        self.block_index=index
+        derived=int.from_bytes(hashlib.sha256(f'{self.seed}:{block["id"]}'.encode()).digest()[:4],'big')
+        block_seed=self.block_seeds.setdefault(block['id'],derived)
+        self.rng=random.Random(block_seed)
+        entry={'id':block['id'],'kind':block['kind'],'pages':[],'strokeIds':[],
+               'layoutStart':{'page':len(self.pages)-1,'x':slot.x,'width':slot.width,'y':self.y,'t':self.clock,
+                              'align':slot.align,'plotClassic':slot.plot_classic,'compact':slot.compact}}
+        self.mapping[index]=entry
+        before={page['id']:len(page['strokes']) for page in self.pages}
+        self.progress(index,f'Preparing block {index+1}',0)
+        if block['kind'] in ('text','heading'):self.paragraph(block,slot)
+        elif block['kind']=='math':self.equation(block,slot)
+        elif block['kind']=='plot':self.plot(block,slot)
+        elif block['kind']=='table':self.table(block,slot)
+        elif block['kind']=='tree':self.tree(block,slot)
+        else:self.diagram(block,slot)
+        for page in self.pages:
+            created=page['strokes'][before.get(page['id'],0):]
+            if created:
+                entry['pages'].append(page['id'])
+                entry['strokeIds'].extend(stroke['id'] for stroke in created)
+        return entry
+
+    def build(self,forced_slot=None):
+        blocks=self.spec['blocks']
+        self.mapping=[None]*len(blocks)
+        if forced_slot is not None:
+            entry=self._render_block(0,blocks[0],forced_slot)
             self.y+=12
-            self.mapping[-1]['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'t':self.clock}
-            self.progress(index,f'Completed block {index+1}',1)
+            entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
+            self.progress(0,'Completed block 1',1)
+            return self.pages,self.mapping,self.warnings
+        mode=self.spec.get('layout','auto')
+        block_gap=8.0 if mode=='compact' else 12.0
+        profiles=[analyze_block(i,b,self.spec['paper'],self.style,self.layout_style) for i,b in enumerate(blocks)]
+        bands=plan_bands(self.spec,self.style,self.layout_style)
+        for band in bands:
+            self.check()
+            if band.keep_with_next and self.y+band.est_h+60.0>1071.0 and self.y>74.0:
+                self.new_page()
+            elif len(band.columns)>1 and self.y+band.est_h>1071.0 and self.y>74.0:
+                self.new_page()
+            row_start_page=len(self.pages)-1
+            row_start_y=self.y
+            col_end_states=[]
+            for col in band.columns:
+                self.page=self.pages[row_start_page]
+                self.y=row_start_y
+                for idx in col.block_indices:
+                    slot=slot_for_profile(profiles[idx],col,mode)
+                    entry=self._render_block(idx,blocks[idx],slot)
+                    self.y+=block_gap
+                    entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
+                    self.progress(idx,f'Completed block {idx+1}',1)
+                col_end_states.append((len(self.pages)-1,self.y))
+            max_page=max(p for p,_ in col_end_states)
+            self.page=self.pages[max_page]
+            self.y=max(y for p,y in col_end_states if p==max_page)
         return self.pages,self.mapping,self.warnings
 
 
@@ -1291,11 +1404,20 @@ def regenerate_block(store,profile,previous,spec,selected,seed,cancel,progress):
             raise InvalidInput('Regenerating one block cannot change other content. Write a new notebook instead.')
     block=next(b for b in spec['blocks'] if b['id']==selected)
     start,end=old['layoutStart'],old['layoutEnd']
+    forced_slot=LayoutSlot(
+        block_index=0,
+        x=float(start.get('x',52.0)),
+        width=float(start.get('width',690.0)),
+        align=start.get('align','left'),
+        plot_classic=bool(start.get('plotClassic','x' not in start)),
+        compact=bool(start.get('compact',False)),
+    )
     builder=Builder(store,profile,{**spec,'blocks':[block]},seed,cancel,progress,{selected:seed})
     builder.y,builder.clock=start['y'],start['t']
-    generated,mapping,warnings=builder.build()
+    generated,mapping,warnings=builder.build(forced_slot=forced_slot)
     last_page=start['page']+len(generated)-1
-    if last_page>end['page'] or last_page==end['page'] and builder.y>end['y']+.1:
+    max_y=end.get('maxY',end['y'])
+    if last_page>end['page'] or last_page==end['page'] and builder.y>max_y+.1:
         raise InvalidInput('The new block needs more space. Write a new notebook to reflow the page.')
     pages=copy.deepcopy(previous['pages'])
     removed=set(old['strokeIds'])

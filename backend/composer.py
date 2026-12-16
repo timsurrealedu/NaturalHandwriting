@@ -11,6 +11,14 @@ MODEL='qwen3-vl:4b'
 SYSTEM='''You are a notebook composer. Output JSON only, matching the supplied schema.
 Write exact quoted or supplied text verbatim. Respond to English or Indonesian instructions.
 Use only heading/text/math/plot/table/tree/diagram blocks. Mathematical formulas are LaTeX strings.
+Plan page space naturally like real handwritten notes:
+- Set top-level layout: "auto" (default), "compact" (dense problem sets or formula sheets), or "flow" (single-column essays).
+- Use block.layout (role, span, align, group, breakBefore) when helpful:
+  * role: "prose", "given", "calculation", "figure", "summary", "aside".
+  * Keep graphs (plot) compact: span "half" when paired with calculations, notes, or another plot; "two-thirds" when standalone; "full" only for wide detailed graphs.
+  * Keep diagram coordinates tight near (0,0) (e.g. width 240, height 140) instead of spanning 600x500.
+  * Pair a diagram, compact table, or plot with its related calculations/notes using a shared layout.group string.
+  * For multi-step problem sets or givens, split short steps into separate blocks with role "given" or "calculation" so they can flow into 2-3 columns.
 Plots use expressions of x with + - * / ^ and sin/cos/tan/sqrt/log/exp/abs, or series of [x,y].
 Set labels:true when handwritten graph numbers and x/y axis names are requested.
 Tables use headers, rows (array of string arrays), and borders (open/full/horizontal/minimal).
@@ -20,9 +28,18 @@ Diagram coordinates fit width 600, height 600. Arrow width and height describe i
 Preserve requested numbers, symbols, and mathematical relations. Do not perform any external actions.
 Provide a concise title and 1-30 blocks. Never output code, file paths, scripts, or image URLs.'''
 FORMAT={'type':'object','required':['title','blocks'],'properties':{
-    'title':{'type':'string'},'blocks':{'type':'array','minItems':1,'maxItems':30,'items':{
+    'title':{'type':'string'},
+    'layout':{'type':'string','enum':['auto','compact','flow']},
+    'blocks':{'type':'array','minItems':1,'maxItems':30,'items':{
         'type':'object','required':['kind'],'properties':{
             'kind':{'type':'string','enum':['heading','text','math','plot','table','tree','diagram']},
+            'layout':{'type':'object','properties':{
+                'role':{'type':'string','enum':['auto','prose','calculation','given','figure','summary','aside']},
+                'span':{'type':'string','enum':['auto','full','two-thirds','half','third']},
+                'align':{'type':'string','enum':['left','center','right']},
+                'group':{'type':'string'},
+                'breakBefore':{'type':'boolean'},
+            }},
             'text':{'type':'string'},'latex':{'type':'string'},'expression':{'type':'string'},
             'xmin':{'type':'number'},'xmax':{'type':'number'},'ymin':{'type':'number'},'ymax':{'type':'number'},
             'series':{'type':'array','items':{'type':'array','items':{'type':'number'},'minItems':2,'maxItems':2}},

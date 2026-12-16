@@ -204,7 +204,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(marks.sketchy_curve(raw_curve,random.Random(7),variation=0.0),raw_curve)
 
         resonance={'kind':'plot','expression':'6 / (1 + ((x - 223.6)/3.8)^2)','xmin':200,'xmax':250,'ymin':0,'ymax':6,'labels':False}
-        spec=page_spec({'blocks':[
+        spec=page_spec({'layout':'flow','blocks':[
             resonance,
             {'kind':'plot','expression':'sin(x)','xmin':-6,'xmax':6,'labels':False},
             {'kind':'plot','series':[[0,1],[1,4],[2,2],[3,5]],'xmin':0,'xmax':3,'ymin':0,'ymax':6,'mode':'scatter','labels':False},
@@ -215,6 +215,12 @@ class WorkflowTests(unittest.TestCase):
         res_c=Builder(self.store,self.profile,spec,43).build()
         self.assertEqual(res_a,res_b)
         self.assertNotEqual(res_a[0][0]['strokes'],res_c[0][0]['strokes'])
+
+        auto_spec=page_spec({'layout':'auto','blocks':copy.deepcopy(spec['blocks'])})
+        auto_pages,auto_map,_=Builder(self.store,self.profile,auto_spec,42).build()
+        self.assertEqual(len(auto_pages),1)
+        self.assertLess(auto_map[0]['layoutStart']['width'],500)
+        self.assertGreater(auto_map[1]['layoutStart']['x'],auto_map[0]['layoutStart']['x']+auto_map[0]['layoutStart']['width'])
 
         for page in res_a[0]:
             for stroke in page['strokes']:

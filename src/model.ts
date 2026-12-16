@@ -1,4 +1,9 @@
 export type PaperStyle = 'blank' | 'lined' | 'grid' | 'dot';
+export type PageLayout = 'auto' | 'compact' | 'flow';
+export type BlockRole = 'auto' | 'prose' | 'calculation' | 'given' | 'figure' | 'summary' | 'aside';
+export type BlockSpan = 'auto' | 'full' | 'two-thirds' | 'half' | 'third';
+export type BlockAlign = 'left' | 'center' | 'right';
+export interface BlockLayout { role?: BlockRole; span?: BlockSpan; align?: BlockAlign; group?: string; breakBefore?: boolean }
 export interface Paper { style: PaperStyle; color: string; lineColor: string; spacing: number }
 export const DEFAULT_PAPER: Paper = { style: 'grid', color: '#fffefb', lineColor: '#dce3e8', spacing: 24 };
 export interface Point { x: number; y: number; p: number; t: number }
@@ -8,13 +13,13 @@ export interface FormulaToken { text: string; x: number; y: number; width: numbe
 export interface TreeNode { label: string; children?: TreeNode[] }
 export type DiagramShape = 'line' | 'arrow' | 'curved_arrow' | 'rectangle' | 'rounded' | 'circle' | 'triangle' | 'diamond' | 'brace' | 'label';
 export type Block =
-  | { id: string; kind: 'text' | 'heading'; text: string }
-  | { id: string; kind: 'math'; latex: string; tokens?: FormulaToken[]; width?: number; height?: number }
-  | { id: string; kind: 'plot'; expression: string; xmin: number; xmax: number; ymin?: number; ymax?: number; series?: number[][]; mode?: 'line' | 'scatter'; labels?: boolean }
-  | { id: string; kind: 'table'; headers?: string[]; rows: string[][]; borders?: 'open' | 'full' | 'horizontal' | 'minimal'; columnWidths?: number[] }
-  | { id: string; kind: 'tree'; root: TreeNode; orientation?: 'top-down' | 'left-right'; nodeShape?: 'none' | 'underline' | 'box' | 'pill' | 'circle'; edgeStyle?: 'straight' | 'curved' | 'elbow' }
-  | { id: string; kind: 'diagram'; elements: { shape: DiagramShape; x: number; y: number; width: number; height: number; label?: string }[] };
-export interface PageSpec { title: string; paper: Paper; blocks: Block[] }
+  | { id: string; kind: 'text' | 'heading'; text: string; layout?: BlockLayout }
+  | { id: string; kind: 'math'; latex: string; tokens?: FormulaToken[]; width?: number; height?: number; layout?: BlockLayout }
+  | { id: string; kind: 'plot'; expression: string; xmin: number; xmax: number; ymin?: number; ymax?: number; series?: number[][]; mode?: 'line' | 'scatter'; labels?: boolean; layout?: BlockLayout }
+  | { id: string; kind: 'table'; headers?: string[]; rows: string[][]; borders?: 'open' | 'full' | 'horizontal' | 'minimal'; columnWidths?: number[]; layout?: BlockLayout }
+  | { id: string; kind: 'tree'; root: TreeNode; orientation?: 'top-down' | 'left-right'; nodeShape?: 'none' | 'underline' | 'box' | 'pill' | 'circle'; edgeStyle?: 'straight' | 'curved' | 'elbow'; layout?: BlockLayout }
+  | { id: string; kind: 'diagram'; elements: { shape: DiagramShape; x: number; y: number; width: number; height: number; label?: string }[]; layout?: BlockLayout };
+export interface PageSpec { title: string; paper: Paper; layout?: PageLayout; blocks: Block[] }
 export interface Reference { id: string; name: string; kind: 'text' | 'symbol' | 'drawing'; label: string; width: number; height: number; motionSource: 'inferred' | 'recorded' }
 export interface Profile {
   id: string; name: string; revision: number; references: Reference[]; motionSource: 'inferred' | 'recorded';

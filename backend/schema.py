@@ -6,10 +6,46 @@ import uuid
 
 COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 DEFAULT_PAPER = {'style': 'grid', 'color': '#fffefb', 'lineColor': '#dce3e8', 'spacing': 24}
+PAGE_LAYOUTS = ('auto', 'compact', 'flow')
+BLOCK_ROLES = ('auto', 'prose', 'calculation', 'given', 'figure', 'summary', 'aside')
+BLOCK_SPANS = ('auto', 'full', 'two-thirds', 'half', 'third')
+BLOCK_ALIGNS = ('left', 'center', 'right')
 
 
 class InvalidInput(ValueError):
     pass
+
+
+def _block_layout(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise InvalidInput('Block layout must be an object.')
+    cleaned = {}
+    if 'role' in raw and raw['role'] is not None:
+        role = raw['role']
+        if role not in BLOCK_ROLES:
+            raise InvalidInput('Unsupported block layout role.')
+        cleaned['role'] = role
+    if 'span' in raw and raw['span'] is not None:
+        span = raw['span']
+        if span not in BLOCK_SPANS:
+            raise InvalidInput('Unsupported block layout span.')
+        cleaned['span'] = span
+    if 'align' in raw and raw['align'] is not None:
+        align = raw['align']
+        if align not in BLOCK_ALIGNS:
+            raise InvalidInput('Unsupported block alignment.')
+        cleaned['align'] = align
+    if 'group' in raw and raw['group'] is not None:
+        group = text(raw['group'], 40).strip()
+        if group:
+            cleaned['group'] = group
+    if 'breakBefore' in raw and raw['breakBefore'] is not None:
+        if not isinstance(raw['breakBefore'], bool):
+            raise InvalidInput('Block breakBefore must be true or false.')
+        cleaned['breakBefore'] = raw['breakBefore']
+    return cleaned or None
 
 
 def identifier(value):
@@ -104,13 +140,16 @@ def page_spec(value, layout_required=True):
                 raise InvalidInput('Formula marks must fit within the measured layout.')
         elif kind == 'plot':
             block['expression'] = text(item.get('expression', ''), 300)
-            block['xmin'] = number(item.get('xmin', -5), -10000, 10000, 'Minimum x')
-            block['xmax'] = number(item.get('xmax', 5), -10000, 10000, 'Maximum x')
+            xmin_raw = item.get('xmin', item.get('xMin', -5))
+            xmax_raw = item.get('xmax', item.get('xMax', 5))
+            block['xmin'] = number(xmin_raw, -10000, 10000, 'Minimum x')
+            block['xmax'] = number(xmax_raw, -10000, 10000, 'Maximum x')
             if block['xmin'] >= block['xmax']:
                 raise InvalidInput('The graph maximum must be greater than its minimum.')
-            for key in ('ymin', 'ymax'):
-                if item.get(key) is not None:
-                    block[key] = number(item[key], -1e8, 1e8, 'Graph range')
+            for key, alias in (('ymin', 'yMin'), ('ymax', 'yMax')):
+                val = item.get(key, item.get(alias))
+                if val is not None:
+                    block[key] = number(val, -1e8, 1e8, 'Graph range')
             if 'ymin' in block and 'ymax' in block and block['ymin'] >= block['ymax']:
                 raise InvalidInput('The graph y maximum must exceed its minimum.')
             series = item.get('series', [])
@@ -194,8 +233,16 @@ def page_spec(value, layout_required=True):
                 block['elements'].append(checked)
         else:
             raise InvalidInput('Choose text, heading, math, plot, table, tree, or diagram blocks.')
+        block_layout = _block_layout(item.get('layout'))
+        if block_layout is not None:
+            block['layout'] = block_layout
         clean.append(block)
     if len({block['id'] for block in clean})!=len(clean):
         raise InvalidInput('Each content block needs a distinct identifier.')
+    page_layout = value.get('layout', 'auto')
+    if page_layout is None:
+        page_layout = 'auto'
+    if page_layout not in PAGE_LAYOUTS:
+        raise InvalidInput('Choose auto, compact, or flow page layout.')
     return {'title': text(value.get('title', 'Untitled notebook'), 200).strip() or 'Untitled notebook',
-            'paper': paper(value.get('paper')), 'blocks': clean}
+            'paper': paper(value.get('paper')), 'layout': page_layout, 'blocks': clean}

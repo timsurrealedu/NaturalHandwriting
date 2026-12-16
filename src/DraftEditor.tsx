@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { formulaHtml } from './math';
-import type { Block, DiagramShape, PageSpec, TreeNode } from './model';
+import type { Block, BlockAlign, BlockLayout, BlockSpan, DiagramShape, PageLayout, PageSpec, TreeNode } from './model';
 
 export function FormulaPreview({ latex }: { latex: string }) {
   try { return <div className="formula-preview" dangerouslySetInnerHTML={{ __html: formulaHtml(latex) }} />; }
@@ -105,10 +105,22 @@ export function DraftEditor({ spec, onChange, disabled }: { spec: PageSpec; onCh
     else block = { id, kind: 'diagram', elements: [{ shape: 'arrow', x: 40, y: 30, width: 220, height: 0 }] };
     onChange({ ...spec, blocks: [...spec.blocks, block] });
   }
+  function updateLayout(block: Block, patch: Partial<BlockLayout>) {
+    const next: BlockLayout = { ...block.layout, ...patch };
+    if (next.span === 'auto') delete next.span;
+    if (next.align === 'left') delete next.align;
+    if (!next.group?.trim()) delete next.group;
+    change({ ...block, layout: Object.keys(next).length ? next : undefined });
+  }
   const labels: Record<Block['kind'], string> = { text: 'Text', heading: 'Heading', math: 'Equation', plot: 'Graph', table: 'Table', tree: 'Tree', diagram: 'Diagram' };
   return <fieldset className="draft-editor" disabled={disabled}>
     <legend className="visually-hidden">Review page content</legend>
     <label>Notebook title<input value={spec.title} maxLength={200} onChange={event => onChange({ ...spec, title: event.target.value })} /></label>
+    <label>Page layout<select value={spec.layout || 'auto'} onChange={event => onChange({ ...spec, layout: event.target.value as PageLayout })}>
+      <option value="auto">Smart (context-aware)</option>
+      <option value="compact">Compact (dense columns)</option>
+      <option value="flow">Single column</option>
+    </select></label>
     <p className="helper">Review the text, equations, and geometry before writing.</p>
     {spec.blocks.map((block, index) => <section className="block-editor" key={block.id} aria-label={`${labels[block.kind]} block ${index + 1}`}>
       <div className="block-heading"><h3>{labels[block.kind]}</h3><div className="button-row">
@@ -151,6 +163,17 @@ export function DraftEditor({ spec, onChange, disabled }: { spec: PageSpec; onCh
           <button onClick={() => change({ ...block, elements: [...block.elements, { shape: 'arrow', x: 40, y: 30, width: 220, height: 0 }] })}>Add element</button>
         </details>
       </>}
+      <details><summary>Space & placement</summary>
+        <div className="field-grid">
+          <label>Width<select value={block.layout?.span || 'auto'} onChange={e => updateLayout(block, { span: e.target.value as BlockSpan })}>
+            <option value="auto">Auto</option><option value="full">Full width</option><option value="two-thirds">Two-thirds</option><option value="half">Half</option><option value="third">Third</option>
+          </select></label>
+          <label>Alignment<select value={block.layout?.align || 'left'} onChange={e => updateLayout(block, { align: e.target.value as BlockAlign })}>
+            <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+          </select></label>
+        </div>
+        <label>Group<input value={block.layout?.group || ''} maxLength={40} placeholder="Optional shared group name" onChange={e => updateLayout(block, { group: e.target.value })} /></label>
+      </details>
     </section>)}
     <label>Add content<select value="" onChange={event => { if (event.target.value) add(event.target.value as Block['kind']); }}><option value="">Choose a block…</option>{Object.entries(labels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}</select></label>
   </fieldset>;

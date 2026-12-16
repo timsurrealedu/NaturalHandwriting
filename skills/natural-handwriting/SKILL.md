@@ -51,12 +51,13 @@ Write a JSON `PageSpec` file (or pipe via `--stdin`) supporting all 7 block kind
 ```json
 {
   "title": "Linear Systems & Plots",
+  "layout": "auto",
   "paper": { "style": "grid", "spacing": 24, "color": "#fcfcf9", "lineColor": "#dce3ec" },
   "blocks": [
     { "kind": "heading", "text": "Summary" },
     { "kind": "text", "text": "Smallest positive integer with 12 divisors is 60." },
     { "kind": "math", "latex": "y = 2x + 1", "display": true },
-    { "kind": "plot", "expression": "sin(x)", "xMin": -6.28, "xMax": 6.28, "yLabel": "y", "xLabel": "x" },
+    { "kind": "plot", "expression": "sin(x)", "xmin": -6.28, "xmax": 6.28, "labels": true },
     {
       "kind": "table",
       "headers": ["Threat", "Impact", "Mitigation"],
@@ -68,12 +69,22 @@ Write a JSON `PageSpec` file (or pipe via `--stdin`) supporting all 7 block kind
     },
     {
       "kind": "diagram",
-      "nodes": [{ "id": "a", "label": "Client", "x": 80, "y": 60 }, { "id": "b", "label": "PC", "x": 300, "y": 60 }],
-      "edges": [{ "from": "a", "to": "b", "label": "LAN" }]
+      "elements": [
+        { "shape": "rounded", "x": 0, "y": 0, "width": 120, "height": 48, "label": "Client" },
+        { "shape": "arrow", "x": 120, "y": 24, "width": 70, "height": 0, "label": "LAN" },
+        { "shape": "rounded", "x": 190, "y": 0, "width": 120, "height": 48, "label": "PC" }
+      ]
     }
   ]
 }
 ```
+
+### Spatial Layout & Space Efficiency
+
+- **Top-level `layout`:** `"auto"` (default, context-aware pairing & compact visuals), `"compact"` (denser 2–3 column problem sets), or `"flow"` (classic single-column stack).
+- **Per-block `layout` (optional):** `{ "role": "auto|prose|calculation|given|figure|summary|aside", "span": "auto|full|two-thirds|half|third", "align": "left|center|right", "group": "<name>", "breakBefore": false }`.
+- **Keep diagrams tight:** Start diagram coordinates near `(0, 0)` (e.g. `260×140`) instead of `600×500` so they pair naturally beside calculations or notes.
+- **Pair related blocks:** Give a compact diagram/plot/table and its adjacent calculation steps the same `layout.group` to keep them side-by-side.
 
 Run with `--spec`:
 

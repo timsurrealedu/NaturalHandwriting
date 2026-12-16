@@ -100,8 +100,42 @@ def _blend_rgb(
     )
 
 
+def _smooth_stroke_points(pts: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    """Subdivide curved corners via quadratic midpoint Bezier while keeping sharp corners crisp."""
+    if len(pts) < 3:
+        return list(pts)
+    out: list[tuple[float, float, float]] = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        x0, y0, v0 = pts[i - 1]
+        x1, y1, v1 = pts[i]
+        x2, y2, v2 = pts[i + 1]
+        dx1, dy1 = x1 - x0, y1 - y0
+        dx2, dy2 = x2 - x1, y2 - y1
+        d1, d2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+        if d1 < 1e-4 or d2 < 1e-4:
+            out.append(pts[i])
+            continue
+        dot = (dx1 * dx2 + dy1 * dy2) / (d1 * d2)
+        if dot < -0.25:
+            out.append(pts[i])
+            continue
+        m0 = (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (v0 + v1))
+        m1 = (0.5 * (x1 + x2), 0.5 * (y1 + y2), 0.5 * (v1 + v2))
+        steps = 4 if (d1 + d2) < 16.0 else 6
+        start_s = 0 if (abs(out[-1][0] - m0[0]) > 1e-4 or abs(out[-1][1] - m0[1]) > 1e-4) else 1
+        for s in range(start_s, steps + 1):
+            t = s / steps
+            u = 1.0 - t
+            bx = u * u * m0[0] + 2.0 * u * t * x1 + t * t * m1[0]
+            by = u * u * m0[1] + 2.0 * u * t * y1 + t * t * m1[1]
+            bv = u * u * m0[2] + 2.0 * u * t * v1 + t * t * m1[2]
+            out.append((bx, by, bv))
+    out.append(pts[-1])
+    return out
+
+
 def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) -> None:
-    """Render one Slate page dict to a crisp PNG matching Slate paper & pressure ink."""
+    """Render one Slate page dict to a crisp, anti-aliased PNG matching Slate paper & pressure ink."""
     from PIL import Image, ImageDraw
 
     w = int(round(PAGE_WIDTH * scale))
@@ -114,6 +148,9 @@ def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) ->
 
     img = Image.new("RGB", (w, h), bg_rgb)
     draw = ImageDraw.Draw(img)
+
+    ss = 4 if scale <= 2.5 else 2
+    render_scale = scale * ss
 
     if style == "grid":
         step = spacing * scale
@@ -136,53 +173,71 @@ def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) ->
             y += step
         margin_x = int(round(52.0 * scale))
         draw.line((margin_x, 0, margin_x, h), fill=_blend_rgb((220, 120, 120), bg_rgb, 0.45), width=max(1, int(round(scale))))
-    elif style == "dotted":
-        step = spacing * scale
-        r = max(1, int(round(0.9 * scale)))
+    elif style in ("dot", "dotted"):
+        dot_mask = Image.new("L", (w * ss, h * ss), 0)
+        dot_draw = ImageDraw.Draw(dot_mask)
+        step = spacing * render_scale
+        r = max(1.0, 0.9 * render_scale)
         y = step * 0.5
-        while y < h:
+        while y < h * ss:
             x = step * 0.5
-            while x < w:
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=line_rgb)
+            while x < w * ss:
+                dot_draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
                 x += step
             y += step
+        dot_aa = dot_mask.resize((w, h), Image.Resampling.LANCZOS)
+        img.paste(line_rgb, (0, 0), dot_aa)
 
+    groups: dict[tuple[tuple[int, int, int], float], list[dict[str, Any]]] = {}
     for stroke in page.get("strokes") or []:
         pts = stroke.get("points") or []
         if not pts:
             continue
-        base_w = float(stroke.get("width", 1.8))
-        opacity = float(stroke.get("opacity", 1.0))
-        ink_rgb = _blend_rgb(_hex_rgb(stroke.get("color", "#1e293b")), bg_rgb, opacity)
+        ink_rgb = _hex_rgb(stroke.get("color", "#1e293b"))
+        opacity = max(0.0, min(1.0, float(stroke.get("opacity", 1.0))))
+        key = (ink_rgb, round(opacity, 3))
+        groups.setdefault(key, []).append(stroke)
 
-        scaled_pts: list[tuple[float, float, float]] = []
-        for pt in pts:
-            px = float(pt["x"]) * scale
-            py = float(pt["y"]) * scale
-            pressure = float(pt.get("pressure", 0.5))
-            radius = max(0.35, 0.5 * base_w * (0.45 + 0.85 * pressure) * scale)
-            scaled_pts.append((px, py, radius))
+    for (ink_rgb, opacity), strokes in groups.items():
+        mask = Image.new("L", (w * ss, h * ss), 0)
+        mdraw = ImageDraw.Draw(mask)
+        for stroke in strokes:
+            pts = stroke.get("points") or []
+            base_w = float(stroke.get("width", 1.8))
+            raw_pts: list[tuple[float, float, float]] = []
+            for pt in pts:
+                px = float(pt["x"]) * render_scale
+                py = float(pt["y"]) * render_scale
+                pressure = float(pt.get("p", pt.get("pressure", 0.5)))
+                radius = max(0.5, 0.72 * base_w * (0.55 + 0.75 * pressure) * render_scale)
+                raw_pts.append((px, py, radius))
+            scaled_pts = _smooth_stroke_points(raw_pts)
 
-        for px, py, r in scaled_pts:
-            draw.ellipse((px - r, py - r, px + r, py + r), fill=ink_rgb)
+            for px, py, r in scaled_pts:
+                mdraw.ellipse((px - r, py - r, px + r, py + r), fill=255)
 
-        for i in range(len(scaled_pts) - 1):
-            x0, y0, r0 = scaled_pts[i]
-            x1, y1, r1 = scaled_pts[i + 1]
-            dx = x1 - x0
-            dy = y1 - y0
-            dist = math.hypot(dx, dy)
-            if dist < 1e-4:
-                continue
-            nx = -dy / dist
-            ny = dx / dist
-            poly = [
-                (x0 + nx * r0, y0 + ny * r0),
-                (x1 + nx * r1, y1 + ny * r1),
-                (x1 - nx * r1, y1 - ny * r1),
-                (x0 - nx * r0, y0 - ny * r0),
-            ]
-            draw.polygon(poly, fill=ink_rgb)
+            for i in range(len(scaled_pts) - 1):
+                x0, y0, r0 = scaled_pts[i]
+                x1, y1, r1 = scaled_pts[i + 1]
+                dx = x1 - x0
+                dy = y1 - y0
+                dist = math.hypot(dx, dy)
+                if dist < 1e-4:
+                    continue
+                nx = -dy / dist
+                ny = dx / dist
+                poly = [
+                    (x0 + nx * r0, y0 + ny * r0),
+                    (x1 + nx * r1, y1 + ny * r1),
+                    (x1 - nx * r1, y1 - ny * r1),
+                    (x0 - nx * r0, y0 - ny * r0),
+                ]
+                mdraw.polygon(poly, fill=255)
+
+        aa_mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+        if opacity < 0.999:
+            aa_mask = aa_mask.point(lambda v: int(round(v * opacity)))
+        img.paste(ink_rgb, (0, 0), aa_mask)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path, format="PNG")
@@ -250,14 +305,20 @@ def export_vector_pdf(pages: list[dict[str, Any]], out_path: Path) -> None:
                 y0 = pdf_h - float(pts[0]["y"]) * scale
                 cmds.append(f"{base_w:.2f} w {x0:.2f} {y0:.2f} m {x0:.2f} {y0:.2f} l S")
                 continue
-            for i in range(len(pts) - 1):
-                p0, p1 = pts[i], pts[i + 1]
-                pr = 0.5 * (float(p0.get("pressure", 0.5)) + float(p1.get("pressure", 0.5)))
-                seg_w = max(0.3, base_w * (0.45 + 0.85 * pr))
-                x0 = float(p0["x"]) * scale
-                y0 = pdf_h - float(p0["y"]) * scale
-                x1 = float(p1["x"]) * scale
-                y1 = pdf_h - float(p1["y"]) * scale
+            raw_pdf_pts = [
+                (
+                    float(pt["x"]) * scale,
+                    pdf_h - float(pt["y"]) * scale,
+                    float(pt.get("p", pt.get("pressure", 0.5))),
+                )
+                for pt in pts
+            ]
+            smooth_pts = _smooth_stroke_points(raw_pdf_pts)
+            for i in range(len(smooth_pts) - 1):
+                x0, y0, pr0 = smooth_pts[i]
+                x1, y1, pr1 = smooth_pts[i + 1]
+                pr = 0.5 * (pr0 + pr1)
+                seg_w = max(0.3, base_w * (0.55 + 0.75 * pr))
                 cmds.append(f"{seg_w:.2f} w {x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
 
         stream_raw = "\n".join(cmds).encode("ascii")
@@ -311,11 +372,15 @@ def _sanitize_name(raw: str) -> str:
 
 def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
     if args.spec:
-        raw = Path(args.spec).read_text(encoding="utf-8")
-        return page_spec(json.loads(raw))
+        data = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        if args.layout:
+            data["layout"] = args.layout
+        return page_spec(data)
     if args.stdin:
-        raw = sys.stdin.read()
-        return page_spec(json.loads(raw))
+        data = json.loads(sys.stdin.read())
+        if args.layout:
+            data["layout"] = args.layout
+        return page_spec(data)
 
     text = args.text
     if args.text_file:
@@ -339,6 +404,7 @@ def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
                 "color": "#fcfcf9",
                 "lineColor": "#dce3ec",
             },
+            "layout": args.layout or "auto",
             "blocks": blocks,
         }
     )
@@ -357,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--text", help="Quick-mode body text (paragraphs separated by blank lines)")
     parser.add_argument("--text-file", help="Quick-mode body text read from a UTF-8 file")
     parser.add_argument("--paper", choices=["grid", "lined", "dotted", "blank"], default="grid", help="Quick-mode paper style")
+    parser.add_argument("--layout", choices=["auto", "compact", "flow"], default=None, help="Page spatial layout mode (auto, compact, or flow)")
     parser.add_argument("--out-dir", default=".", help="Output directory (default: current working directory)")
     parser.add_argument("--name", help="Output filename stem (default: sanitized title)")
     parser.add_argument("--formats", default="png,pdf", help="Comma-separated formats: png,pdf,slate (default: png,pdf)")
