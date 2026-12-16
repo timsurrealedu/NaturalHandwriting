@@ -128,3 +128,19 @@ Browser tests need Playwright's Chromium (`node node_modules/@playwright/test/cl
 The PyTorch inference port follows [Luhman & Luhman's original implementation](https://github.com/tcl9876/Diffusion-Handwriting-Generation/tree/26a2dc33648b26b49eb1d11af118e0dc71fa8698), pinned to commit `26a2dc33648b26b49eb1d11af118e0dc71fa8698`. It uses the original HDF5 checkpoint and the [Keras MobileNetV2 encoder](https://github.com/keras-team/keras/blob/v2.15.0/keras/applications/mobilenet_v2.py), including its normalization and padding conventions. The original MIT license and unmodified reference model are in `third_party/luhman`.
 
 Local chat optionally uses [Ollama's Qwen3-VL 4B model](https://ollama.com/library/qwen3-vl:4b). GPU package installation follows [PyTorch's CUDA/CPU wheel instructions](https://pytorch.org/get-started/previous-versions/#v280). The base Luhman pen uses inference-time image conditioning; for stronger personal style matching, export your dataset from **Profile & layout options → Export Colab dataset**, fine-tune on Google Colab Pro using `colab/01_finetune_stroke_diffusion.ipynb`, and import the resulting `.pt` file via **Import Colab checkpoint (.pt)**. The app preserves your references and generated ink so fidelity can be evaluated and improved with additional examples.
+
+## Cross-project CLI & reusable skill
+
+You can render personal handwriting (PNG, vector PDF, or unwrapped `.slate-notebook`) from any directory using `scripts/render_handwriting.py` and the reusable skill in `skills/natural-handwriting/SKILL.md`:
+
+```bash
+/path/to/NaturalHandwriting/.venv/bin/python \
+  /path/to/NaturalHandwriting/scripts/render_handwriting.py \
+  --title "Lecture Notes" \
+  --text "Probability and Security review." \
+  --paper lined \
+  --formats png,pdf,slate \
+  --out-dir ./out
+```
+
+Use `--spec path/to/spec.json` or `--stdin` for multi-block `PageSpec` documents (`heading`, `text`, `math`, `plot`, `table`, `tree`, `diagram`), and `--list-profiles` to inspect available profiles.
