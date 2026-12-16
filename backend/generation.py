@@ -514,6 +514,147 @@ class Builder:
                     if cum_dx>1e-6:
                         positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,cl_shift)]
 
+        # Pass 2e: Anti-crush letter clearance & floating-bar pull-down for multi-letter words
+        if is_single_word and not is_numeric and not is_short_sym and len(content)>=3 and len(positions)>=2:
+            pts_w=[p for st in positions for p in st]
+            ys_w=sorted(p[1] for p in pts_w)
+            core_w=max(1.0,ys_w[int(.85*(len(ys_w)-1))]-ys_w[int(.15*(len(ys_w)-1))])
+            wmeta=[]
+            for idx_p,st in enumerate(positions):
+                sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
+                wmeta.append({'idx':idx_p,'minx':min(sxs),'maxx':max(sxs),'miny':min(sys_),'maxy':max(sys_),
+                              'w':max(sxs)-min(sxs),'h':max(sys_)-min(sys_),'xmid':0.5*(min(sxs)+max(sxs))})
+            w_body=[
+                m for m in wmeta
+                if m['h']>=0.28*core_w
+                and not (m['h']<0.26*core_w and m['w']>1.65*max(m['h'],0.02))
+            ]
+            w_cl=[]
+            for m in sorted(w_body,key=lambda item:item['minx']):
+                if not w_cl:
+                    w_cl.append({'indices':[m['idx']],'body_miny':m['miny'],'body_maxy':m['maxy'],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w'])})
+                else:
+                    prev_cl=w_cl[-1]
+                    overlap=min(prev_cl['maxx'],m['maxx'])-max(prev_cl['minx'],m['minx'])
+                    if m['w']<0.22*core_w:
+                        strict_in=(m['minx']>=prev_cl['minx']+0.08*prev_cl['w'] and m['maxx']<=prev_cl['maxx']-0.08*prev_cl['w'])
+                        both_narrow=(prev_cl['w']<0.22*core_w and overlap>=0.45*min(prev_cl['w'],max(0.05,m['w'])))
+                        same_char=(strict_in or both_narrow)
+                    else:
+                        contained=(m['minx']>=prev_cl['minx']-0.02*core_w and m['maxx']<=prev_cl['maxx']+0.02*core_w)
+                        same_char=(contained or overlap>=0.28*min(prev_cl['w'],max(0.05,m['w'])))
+                    if same_char:
+                        prev_cl['indices'].append(m['idx'])
+                        prev_cl['body_miny']=min(prev_cl['body_miny'],m['miny'])
+                        prev_cl['body_maxy']=max(prev_cl['body_maxy'],m['maxy'])
+                        prev_cl['minx']=min(prev_cl['minx'],m['minx'])
+                        prev_cl['maxx']=max(prev_cl['maxx'],m['maxx'])
+                        prev_cl['w']=max(0.05,prev_cl['maxx']-prev_cl['minx'])
+                    else:
+                        w_cl.append({'indices':[m['idx']],'body_miny':m['miny'],'body_maxy':m['maxy'],'minx':m['minx'],'maxx':m['maxx'],'w':max(0.05,m['w'])})
+            if w_cl:
+                attached_w=set(idx_s for cl in w_cl for idx_s in cl['indices'])
+                # Merge two narrow vertical stems bridged by a middle crossbar (e.g., 'H') into one cluster
+                horiz_bars=[
+                    m for m in wmeta
+                    if m['idx'] not in attached_w
+                    and m['h']<0.28*core_w and m['w']>=0.20*core_w and m['w']>1.5*max(m['h'],0.02)
+                ]
+                for bm in horiz_bars:
+                    if bm['idx'] in attached_w:
+                        continue
+                    ymid_b=0.5*(bm['miny']+bm['maxy'])
+                    for k in range(len(w_cl)-1):
+                        c1,c2=w_cl[k],w_cl[k+1]
+                        if c1['w']<0.45*core_w and c2['w']<0.45*core_w and (c2['minx']-c1['maxx'])<0.75*core_w:
+                            sy_lo=min(c1['body_miny'],c2['body_miny'])
+                            sy_hi=max(c1['body_maxy'],c2['body_maxy'])
+                            sh_span=max(1.0,sy_hi-sy_lo)
+                            if (bm['minx']<=c1['maxx']+0.18*core_w and bm['maxx']>=c2['minx']-0.18*core_w
+                                    and sy_lo+0.20*sh_span<=ymid_b<=sy_lo+0.80*sh_span):
+                                c1['indices'].extend(c2['indices'])
+                                c1['indices'].append(bm['idx'])
+                                c1['body_miny']=sy_lo
+                                c1['body_maxy']=sy_hi
+                                c1['minx']=min(c1['minx'],c2['minx'],bm['minx'])
+                                c1['maxx']=max(c1['maxx'],c2['maxx'],bm['maxx'])
+                                c1['w']=max(0.05,c1['maxx']-c1['minx'])
+                                w_cl.pop(k+1)
+                                attached_w.add(bm['idx'])
+                                break
+                for m in wmeta:
+                    if m['idx'] in attached_w:
+                        continue
+                    is_bar=(m['h']<0.26*core_w and m['w']>1.65*max(m['h'],0.02))
+                    if is_bar:
+                        spine_cands=[cl for cl in w_cl if cl['minx']-0.18*core_w<=m['minx']<=cl['maxx']+0.16*core_w]
+                        host=min(spine_cands,key=lambda cl:cl['minx']) if spine_cands else min(w_cl,key=lambda cl:abs(0.5*(cl['minx']+cl['maxx'])-m['xmid']))
+                        if spine_cands and m['w']>0.72*core_w:
+                            x0_b=m['minx']
+                            max_right=host['minx']+0.72*core_w
+                            if m['maxx']>max_right and (m['maxx']-x0_b)>1e-6:
+                                sx_b=(max_right-x0_b)/(m['maxx']-x0_b)
+                                positions[m['idx']]=[(x0_b+(px-x0_b)*sx_b,py) for px,py in positions[m['idx']]]
+                                m['maxx']=max_right
+                                m['w']=max_right-x0_b
+                    else:
+                        host=min(w_cl,key=lambda cl:abs(0.5*(cl['minx']+cl['maxx'])-m['xmid']))
+                    if (m['h']<0.24*core_w and m['w']>=0.22*core_w
+                            and m['w']>1.8*max(m['h'],0.02)
+                            and m['maxy']<host['body_miny']-0.16*core_w):
+                        dy_bar=(host['body_miny']-0.04*core_w)-m['maxy']
+                        positions[m['idx']]=[(px,py+dy_bar) for px,py in positions[m['idx']]]
+                    host['indices'].append(m['idx'])
+                    host['minx']=min(host['minx'],m['minx'])
+                    host['maxx']=max(host['maxx'],m['maxx'])
+                    host['w']=max(0.05,host['maxx']-host['minx'])
+                w_cl.sort(key=lambda cl:0.5*(cl['minx']+cl['maxx']))
+                # Soft capital-height guard: ensure initial capital is clearly taller than lowercase x-height
+                if content[0].isupper() and any(c in 'acemnorsuvwxz' for c in content[1:]) and len(w_cl)>=2:
+                    cap_cl=w_cl[0]
+                    cap_pts=[p for idx_s in cap_cl['indices'] for p in positions[idx_s]]
+                    cap_miny=min(p[1] for p in cap_pts)
+                    cap_maxy=max(p[1] for p in cap_pts)
+                    cap_h=max(0.5,cap_maxy-cap_miny)
+                    low_hs=[]
+                    for oc in w_cl[1:]:
+                        o_pts=[p for idx_s in oc['indices'] for p in positions[idx_s]]
+                        if o_pts:
+                            low_hs.append(max(p[1] for p in o_pts)-min(p[1] for p in o_pts))
+                    if low_hs:
+                        low_hs.sort()
+                        low_xh=low_hs[len(low_hs)//3]
+                        if low_xh>0.5 and cap_h<1.38*low_xh:
+                            sy_cap=min(1.55,(1.52*low_xh)/cap_h)
+                            sx_cap=sy_cap**0.55
+                            x0_c=cap_cl['minx']
+                            for idx_s in cap_cl['indices']:
+                                positions[idx_s]=[(x0_c+(px-x0_c)*sx_cap,cap_maxy+(py-cap_maxy)*sy_cap) for px,py in positions[idx_s]]
+                            cap_cl['maxx']=x0_c+cap_cl['w']*sx_cap
+                            cap_cl['w']=max(0.05,cap_cl['maxx']-cap_cl['minx'])
+                if len(w_cl)>=2:
+                    has_cap_init=content[0].isupper()
+                    w_shift=[0.0]*len(positions)
+                    cum_wx=0.0
+                    prev_cl=w_cl[0]
+                    for cl_i,curr_cl in enumerate(w_cl[1:],start=1):
+                        gap_x=curr_cl['minx']-prev_cl['maxx']
+                        is_after_cap=(cl_i==1 and has_cap_init)
+                        has_narrow_stem=(prev_cl['w']<0.22*core_w or curr_cl['w']<0.22*core_w)
+                        if has_narrow_stem:
+                            min_gap=0.075*core_w
+                            tgt_gap=0.115*core_w
+                        else:
+                            min_gap=(0.06 if is_after_cap else 0.035)*core_w
+                            tgt_gap=(0.10 if is_after_cap else 0.075)*core_w
+                        if gap_x<min_gap:
+                            cum_wx+=(tgt_gap-gap_x)
+                        for idx_s in curr_cl['indices']:
+                            w_shift[idx_s]=cum_wx
+                        prev_cl=curr_cl
+                    if cum_wx>1e-6:
+                        positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,w_shift)]
+
         # 4. Consistent core-height scaling + soft ascender/descender guards + open X spacing
         points=[p for path in positions for p in path]
         minx,miny=min(p[0] for p in points),min(p[1] for p in points)
@@ -570,9 +711,19 @@ class Builder:
         is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
         scale_x=scale_y*(1.16 if is_numeric else 1.12)
         eff_chars=sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in content)
+        if not is_numeric and len(content)>=3 and raw_w>0.5 and eff_chars>0.5:
+            ideal_adv=eff_chars*height*0.43
+            cur_adv=raw_w*scale_x
+            lo_band,hi_band=0.86*ideal_adv,1.14*ideal_adv
+            if cur_adv<lo_band:
+                target_adv=cur_adv+0.70*(lo_band-cur_adv)
+                scale_x=max(0.88*scale_y,min(1.32*scale_y,target_adv/raw_w))
+            elif cur_adv>hi_band:
+                target_adv=cur_adv-0.70*(cur_adv-hi_band)
+                scale_x=max(0.88*scale_y,min(1.32*scale_y,target_adv/raw_w))
         min_adv=eff_chars*height*(0.42 if is_numeric else 0.36)
         if raw_w*scale_x<min_adv and raw_w>0.5:
-            scale_x=min(scale_y*(1.35 if is_numeric else 1.30),min_adv/raw_w)
+            scale_x=min(scale_y*(1.35 if is_numeric else 1.32),min_adv/raw_w)
 
         scaled_paths=[[((px-minx)*scale_x,(py-miny)*scale_y) for px,py in path] for path in positions]
         if content.strip()=='-':

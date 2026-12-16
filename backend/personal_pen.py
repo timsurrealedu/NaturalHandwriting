@@ -140,13 +140,37 @@ class PersonalStrokePen:
                 return trimmed
         return rows
 
+    @staticmethod
+    def _true_baseline(positions, default_base: float, txt: str = '') -> float:
+        import statistics
+        if not positions or not txt:
+            return default_base
+        pts = [p for st in positions for p in st]
+        if not pts:
+            return default_base
+        ys = sorted(p[1] for p in pts)
+        core_h = max(0.5, ys[int(0.85 * (len(ys) - 1))] - ys[int(0.15 * (len(ys) - 1))])
+        non_tiny = [st for st in positions if (max(p[1] for p in st) - min(p[1] for p in st)) >= 0.28 * core_h] or positions
+        n_desc = sum(1 for c in txt if c in 'gjpqy')
+        if n_desc == 0:
+            return default_base
+        n_norm = sum(1 for c in txt if c.isalnum() and c not in 'gjpqy')
+        if n_norm > 0 and len(non_tiny) >= 2:
+            ordered = sorted(non_tiny, key=lambda st: max(p[1] for p in st))
+            drop_k = min(len(ordered) - 1, max(1, round(len(ordered) * n_desc / (n_norm + n_desc))))
+            return statistics.median(max(p[1] for p in st) for st in ordered[:-drop_k])
+        miny = min(p[1] for p in pts)
+        maxy = max(p[1] for p in pts)
+        return miny + 0.56 * (maxy - miny)
+
     @classmethod
-    def _stitch_subwords(cls, left_rows, right_rows, gap: float = 0.55):
+    def _stitch_subwords(cls, left_rows, right_rows, gap: float = 0.55, left_text: str = '', right_text: str = ''):
         import statistics
         import numpy as np
         right_clean = cls._strip_leading_dot_rows(right_rows)
         l_pos, _, l_minx, lx_max, l_base, (lx_end, ly_end) = cls._decode_polylines(left_rows)
         r_pos, _, _, _, _, _ = cls._decode_polylines(right_clean)
+        l_base = cls._true_baseline(l_pos, l_base, left_text)
         right_adj = np.array(right_clean, dtype=np.float32, copy=True)
         l_h = 0.0
         r_h = 0.0
@@ -161,6 +185,7 @@ class PersonalStrokePen:
                     sc = max(0.80, min(1.25, l_h / r_h))
                     right_adj[:, :2] *= sc
         r_pos_adj, (rx0, ry0), rx_min, _, r_base, _ = cls._decode_polylines(right_adj)
+        r_base = cls._true_baseline(r_pos_adj, r_base, right_text)
         dx0 = (lx_max + gap) - rx_min - lx_end + rx0
         l_pts = [p for st in l_pos for p in st]
         r_pts = [p for st in r_pos_adj for p in st]
@@ -204,6 +229,25 @@ class PersonalStrokePen:
         length = max(40, int(round(tot * steps_mult)))
         return ((length + 7) // 8) * 8
 
+    @staticmethod
+    def _word_step_length(text: str, steps_mult: float = 1.0) -> int:
+        tot = 20.0
+        for ch in text:
+            if ch in 'MWHEBRKGQ':
+                tot += 21.5
+            elif ch.isupper():
+                tot += 19.0
+            elif ch in 'mw':
+                tot += 20.0
+            elif ch in "iljtrfI1.,!'-":
+                tot += 13.0
+            elif ch == ' ':
+                tot += 9.0
+            else:
+                tot += 16.0
+        length = max(32, int(round(tot * steps_mult)))
+        return ((length + 7) // 8) * 8
+
     def _sample_batch(self, text, seeds, cfg_scale=None, steps_mult=1.0, cancel=None, progress=None, style_index=None):
         import numpy as np
         torch = self.torch
@@ -214,8 +258,7 @@ class PersonalStrokePen:
         elif is_num_multi:
             length = self._numeric_step_length(text, steps_mult)
         else:
-            length = max(32, int(round(len(text) * self.steps_per_char * steps_mult)))
-            length = ((length + 7) // 8) * 8
+            length = self._word_step_length(text, steps_mult)
         B = len(seeds)
         gens = [torch.Generator(device=self.device).manual_seed(int(s)) for s in seeds]
         val = torch.cat([torch.randn((1, length, 2), generator=g, device=self.device) for g in gens], dim=0)
@@ -438,20 +481,38 @@ class PersonalStrokePen:
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
             is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
-            if passing_all:
-                clean_all = [t for t in passing_all if t[1].get('clean_pass')]
-                if clean_all or not is_num_text:
-                    if _depth == 0:
-                        self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
-                    return max(clean_all or passing_all, key=lambda t: t[0])[2]
-
-            # Round 2b: Style sweep over additional style anchors before splitting
             sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)] if _depth > 0 else [
                 (2, 2.15, 1.12 if is_num_text else 1.0, 8111),
                 (3, 2.30, 1.18 if is_num_text else 1.10, 12197),
                 (4, 2.35, 1.06 if is_num_text else 0.94, 16273),
                 (5, 2.45, 1.12 if is_num_text else 1.05, 20353),
             ]
+            if passing_all:
+                clean_all = [t for t in passing_all if t[1].get('clean_pass')]
+                best_pass_neat = max(passing_all, key=lambda t: t[0])[1].get('neatness', 0.0)
+                if not is_num_text and not clean_all and best_pass_neat < -0.95 and _depth == 0:
+                    for offset, sw_cfg, sw_mult, s_base in sweep_cfgs[:2]:
+                        sw_style = (base_idx + offset) % max(1, len(self.styles))
+                        cands_sw = self._sample_batch(
+                            text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017, seed + s_base + 3037],
+                            cfg_scale=sw_cfg, steps_mult=sw_mult, cancel=cancel, progress=progress, style_index=sw_style,
+                        )
+                        vers_sw = verifier.verify_batch([c[0] for c in cands_sw], text)
+                        for (rows, attn_sc, _), ver in zip(cands_sw, vers_sw):
+                            rk = _rank(attn_sc, ver)
+                            if rk > best_rank:
+                                best_rows, best_ver, best_rank = rows, ver, rk
+                            if ver['passed']:
+                                passing_all.append((rk, ver, rows))
+                        clean_all = [t for t in passing_all if t[1].get('clean_pass')]
+                        if clean_all:
+                            break
+                if clean_all or not is_num_text:
+                    if _depth == 0:
+                        self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
+                    return max(clean_all or passing_all, key=lambda t: t[0])[2]
+
+            # Round 2b: Style sweep over additional style anchors before splitting
             for offset, sw_cfg, sw_mult, s_base in sweep_cfgs:
                 sw_style = (base_idx + offset) % max(1, len(self.styles))
                 cands_sw = self._sample_batch(
@@ -505,7 +566,7 @@ class PersonalStrokePen:
                 for sp_i, (l_txt, r_txt, gap_sp) in enumerate(split_candidates):
                     l_rows = self._write_luhman(l_txt, seed + 24509 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r_rows = self._write_luhman(r_txt, seed + 25523 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    joined = self._stitch_subwords(l_rows, r_rows, gap=gap_sp)
+                    joined = self._stitch_subwords(l_rows, r_rows, gap=gap_sp, left_text=l_txt, right_text=r_txt)
                     j_ver = verifier.verify_batch([joined], text)[0]
                     if j_ver['passed']:
                         if _depth == 0:
@@ -520,7 +581,10 @@ class PersonalStrokePen:
                     r1 = self._write_luhman(parts[0], seed + 30103, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r2 = self._write_luhman(parts[1], seed + 31121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r3 = self._write_luhman(parts[2], seed + 32141, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    joined3 = self._stitch_subwords(self._stitch_subwords(r1, r2, gap=0.55), r3, gap=0.55)
+                    joined3 = self._stitch_subwords(
+                        self._stitch_subwords(r1, r2, gap=0.55, left_text=parts[0], right_text=parts[1]),
+                        r3, gap=0.55, left_text=parts[0] + parts[1], right_text=parts[2],
+                    )
                     j3_ver = verifier.verify_batch([joined3], text)[0]
                     if j3_ver['passed']:
                         if _depth == 0:

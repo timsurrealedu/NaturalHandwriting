@@ -1,0 +1,351 @@
+"""Train V14 personal Luhman Writer warm-started from V13 for H, E, X/x, and airy leading/interior i."""
+import copy
+import json
+import math
+import random
+import sys
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image, ImageDraw
+from torch.utils.data import DataLoader, Dataset
+
+WORK = Path('/content/train_work_v14')
+WORK.mkdir(parents=True, exist_ok=True)
+BUNDLE = Path('/content/train_bundle_v14.zip')
+if BUNDLE.is_file():
+    with zipfile.ZipFile(BUNDLE, 'r') as zf:
+        zf.extractall(WORK)
+if str(WORK) not in sys.path:
+    sys.path.insert(0, str(WORK))
+
+from neural import CHARS, build_writer  # noqa: E402
+
+QA_ITEMS = [
+    ('Hashing', 2), ('Hardware', 2), ('Header', 2), ('Half', 2),
+    ('Exposure', 2), ('Encode', 2), ('Encrypt', 2), ('Elements', 2),
+    ('Matrix', 2), ('Index', 2), ('Fixed', 2), ('X', 4),
+    ('filter', 2), ('fixed', 2), ('integer', 2), ('informasi', 2), ('into', 2), ('integrity', 2),
+    ('Probability', 2), ('Permutasi', 2), ('7542', 3), ('18.67', 3), ('4.75', 3),
+]
+
+
+def set_seed(seed: int = 202614) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _is_pure_number(lbl: str) -> bool:
+    return bool(lbl) and any(c.isdigit() for c in lbl) and all(c in '0123456789.-,' for c in lbl)
+
+
+def _numeric_step_length(text: str, steps_mult: float = 1.0) -> int:
+    tot = 8.0
+    for ch in text:
+        if ch in '0456789':
+            tot += 22.0
+        elif ch in '23':
+            tot += 18.0
+        elif ch == '1':
+            tot += 13.0
+        else:
+            tot += 10.0
+    return ((max(40, int(round(tot * steps_mult))) + 7) // 8) * 8
+
+
+def _word_step_length(text: str, steps_mult: float = 1.0) -> int:
+    tot = 20.0
+    for ch in text:
+        if ch in 'MWHEBRKGQ':
+            tot += 21.5
+        elif ch.isupper():
+            tot += 19.0
+        elif ch in 'mw':
+            tot += 20.0
+        elif ch in "iljtrfI1.,!'-":
+            tot += 13.0
+        elif ch == ' ':
+            tot += 9.0
+        else:
+            tot += 16.0
+    return ((max(32, int(round(tot * steps_mult))) + 7) // 8) * 8
+
+
+class V14Dataset(Dataset):
+    def __init__(self, lines_path: Path, words_path: Path, samples_per_epoch: int = 1200):
+        self.lines = [json.loads(l) for l in lines_path.read_text(encoding='utf-8').splitlines() if l.strip()]
+        self.words = [json.loads(l) for l in words_path.read_text(encoding='utf-8').splitlines() if l.strip()]
+        self.samples_per_epoch = samples_per_epoch
+
+        weights = []
+        for w in self.words:
+            lbl = w['label']
+            if w['id'].startswith('v14_H_') or w['id'].startswith('v14_g_H') or (lbl and lbl[0] == 'H'):
+                weights.append(10.0)
+            elif w['id'].startswith('v14_E_') or w['id'].startswith('v14_g_E') or (lbl and lbl[0] == 'E'):
+                weights.append(9.0)
+            elif w['id'].startswith('v14_X_') or w['id'].startswith('v14_g_X') or ('X' in lbl or 'x' in lbl):
+                weights.append(9.0)
+            elif w['id'].startswith('v14_i_') or w['id'].startswith('v14_f_') or (lbl and (lbl[0] == 'i' or 'f' in lbl) and len(lbl) >= 3):
+                weights.append(8.5)
+            elif lbl and lbl[0] == 'P':
+                weights.append(6.0)
+            elif lbl and lbl[0].isupper():
+                weights.append(4.0)
+            elif _is_pure_number(lbl):
+                weights.append(2.5)
+            else:
+                weights.append(2.5)
+        tot = sum(weights)
+        self.word_probs = [x / tot for x in weights]
+
+    def __len__(self):
+        return self.samples_per_epoch
+
+    def _stitch_words(self, k: int):
+        idxs = np.random.choice(len(self.words), size=k, replace=True, p=self.word_probs)
+        chosen = [self.words[i] for i in idxs]
+        seq_parts, labels = [], []
+        prev_base_y, prev_end_y = 0.0, 0.0
+        for idx_w, w in enumerate(chosen):
+            arr = np.array(w['seq'], dtype=np.float32)
+            base_off = float(w.get('base_off', 0.0))
+            end_dy = float(w.get('end_dy', 0.0))
+            if idx_w > 0:
+                gap_x = random.uniform(2.5, 3.8)
+                jump_dy_down = -base_off - (prev_end_y - prev_base_y) + random.uniform(-0.15, 0.15)
+                arr[0, 0] = gap_x
+                arr[0, 1] = -jump_dy_down
+                arr[0, 2] = 1.0
+            seq_parts.append(arr)
+            labels.append(w['label'])
+            prev_base_y, prev_end_y = base_off, end_dy
+        return np.concatenate(seq_parts, axis=0), ' '.join(labels)
+
+    def _augment(self, arr: np.ndarray, is_num: bool) -> np.ndarray:
+        sx = random.uniform(0.96, 1.04) if is_num else random.uniform(0.95, 1.05)
+        sy = random.uniform(0.96, 1.04)
+        shear = random.uniform(-0.014, 0.014) if is_num else random.uniform(-0.020, 0.020)
+        arr[:, 0] = arr[:, 0] * sx + shear * arr[:, 1]
+        arr[:, 1] = arr[:, 1] * sy
+        pen_down = arr[:, 2] < 0.5
+        if pen_down.any():
+            arr[pen_down, 0] += np.random.normal(0.0, 0.008, size=pen_down.sum()).astype(np.float32)
+            arr[pen_down, 1] += np.random.normal(0.0, 0.008, size=pen_down.sum()).astype(np.float32)
+        return arr
+
+    def __getitem__(self, idx):
+        r = random.random()
+        if r < 0.50:
+            i = int(np.random.choice(len(self.words), p=self.word_probs))
+            w = self.words[i]
+            arr = np.array(w['seq'], dtype=np.float32)
+            label = w['label']
+            is_num = _is_pure_number(label)
+        elif r < 0.76:
+            arr, label = self._stitch_words(2)
+            is_num = all(_is_pure_number(tok) for tok in label.split())
+        else:
+            row = random.choice(self.lines)
+            arr = np.array(row['seq'], dtype=np.float32)
+            label = row['label']
+            is_num = False
+        arr = self._augment(arr, is_num=is_num)
+        tokens = [CHARS.index(c) + 2 for c in label] + [1, 1]
+        return torch.from_numpy(arr), torch.tensor(tokens, dtype=torch.long)
+
+
+class ValDataset(Dataset):
+    def __init__(self, jsonl_path: Path):
+        self.rows = [json.loads(l) for l in jsonl_path.read_text(encoding='utf-8').splitlines() if l.strip()]
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, idx):
+        row = self.rows[idx]
+        arr = np.array(row['seq'], dtype=np.float32)
+        tokens = [CHARS.index(c) + 2 for c in row['label']] + [1, 1]
+        return torch.from_numpy(arr), torch.tensor(tokens, dtype=torch.long)
+
+
+def collate_batch(batch):
+    max_s = max(x.shape[0] for x, _ in batch)
+    max_c = max(t.shape[0] - 2 for _, t in batch)
+    T = min(1600, ((max(max_s + 24, max_c * 18) + 7) // 8) * 8)
+    max_t = max(t.shape[0] for _, t in batch)
+    B = len(batch)
+    strokes = torch.zeros((B, T, 2), dtype=torch.float32)
+    lifts = torch.ones((B, T, 1), dtype=torch.float32)
+    tokens = torch.zeros((B, max_t), dtype=torch.long)
+    loss_mask = torch.zeros((B, T, 1), dtype=torch.float32)
+    for i, (arr, tok) in enumerate(batch):
+        n = min(T, arr.shape[0])
+        strokes[i, :n] = arr[:n, :2]
+        lifts[i, :n, 0] = arr[:n, 2]
+        tokens[i, :tok.shape[0]] = tok
+        loss_mask[i, :min(T, n + 24), 0] = 1.0
+    return strokes, lifts, tokens, loss_mask
+
+
+def is_emb(name: str) -> bool:
+    return 'text_style_encoder.emb' in name
+
+
+def is_attn(name: str) -> bool:
+    return any(k in name for k in ('att_layers', 'enc3', 'enc5'))
+
+
+def main():
+    set_seed(202614)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    train_ds = V14Dataset(WORK / 'train_lines.jsonl', WORK / 'word_bank_v14.jsonl', samples_per_epoch=1200)
+    val_hexi_ds = ValDataset(WORK / 'val_v14_HEXi.jsonl')
+    val_words_ds = ValDataset(WORK / 'val_words_v13.jsonl')
+    val_math_ds = ValDataset(WORK / 'val_math_v12.jsonl')
+
+    train_loader = DataLoader(train_ds, batch_size=24, shuffle=True, collate_fn=collate_batch, drop_last=True)
+    val_hexi_loader = DataLoader(val_hexi_ds, batch_size=min(24, len(val_hexi_ds)), shuffle=False, collate_fn=collate_batch)
+    val_words_loader = DataLoader(val_words_ds, batch_size=min(24, len(val_words_ds)), shuffle=False, collate_fn=collate_batch)
+    val_math_loader = DataLoader(val_math_ds, batch_size=min(24, len(val_math_ds)), shuffle=False, collate_fn=collate_batch)
+
+    v13_state = torch.load(WORK / 'personal_stroke_denoiser_v13_best.pt', map_location='cpu', weights_only=True)
+    writer = build_writer()
+    for name, param in writer.named_parameters():
+        if name in v13_state['state_dict']:
+            param.data = torch.empty_like(v13_state['state_dict'][name])
+    writer.load_state_dict(v13_state['state_dict'], strict=True)
+    writer = writer.to(device)
+    style_tensors = [s.float() for s in v13_state['styles']]
+
+    theta0 = {name: p.detach().clone() for name, p in writer.named_parameters()}
+    emb_params = [p for n, p in writer.named_parameters() if is_emb(n)]
+    attn_params = [p for n, p in writer.named_parameters() if not is_emb(n) and is_attn(n)]
+    style_params = [p for n, p in writer.named_parameters() if not is_emb(n) and not is_attn(n)]
+
+    beta = 0.02 + torch.exp(torch.linspace(math.log(1e-5), math.log(0.4), 60, device=device))
+    alpha = torch.cumprod(1 - beta, 0)
+    ema_writer = copy.deepcopy(writer).eval()
+    ema_writer.requires_grad_(False)
+    ema_decay = 0.995
+
+    total_steps = 2000
+    warmup_steps = 120
+    optimizer = torch.optim.AdamW([
+        {'params': emb_params, 'lr': 6.5e-6, 'weight_decay': 1e-2},
+        {'params': attn_params, 'lr': 8.5e-6, 'weight_decay': 1e-2},
+        {'params': style_params, 'lr': 1.8e-5, 'weight_decay': 1e-2},
+    ])
+
+    def set_lr(step_idx):
+        if step_idx < warmup_steps:
+            frac = (step_idx + 1) / warmup_steps
+            lrs = [6.5e-6 * frac, 8.5e-6 * frac, 1.8e-5 * frac]
+        else:
+            prog = (step_idx - warmup_steps) / max(1, total_steps - warmup_steps)
+            cos_w = 0.5 * (1 + math.cos(math.pi * prog))
+            lrs = [
+                1.0e-6 + (6.5e-6 - 1.0e-6) * cos_w,
+                1.2e-6 + (8.5e-6 - 1.2e-6) * cos_w,
+                3.0e-6 + (1.8e-5 - 3.0e-6) * cos_w,
+            ]
+        for pg, lr in zip(optimizer.param_groups, lrs):
+            pg['lr'] = lr
+
+    @torch.inference_mode()
+    def eval_loader(loader):
+        ema_writer.eval()
+        val_gen = torch.Generator(device=device).manual_seed(1234)
+        losses = []
+        for vs, vl, vt, vm in loader:
+            vB = vs.shape[0]
+            vs, vl, vt, vm = vs.to(device), vl.to(device), vt.to(device), vm.to(device)
+            vst = style_tensors[0].to(device).expand(vB, -1, -1)
+            denom = vm.sum().clamp_min(1.0)
+            for t_val in (8, 20, 35, 50):
+                vt_idx = torch.full((vB,), t_val, device=device, dtype=torch.long)
+                vabar = alpha[vt_idx].reshape(vB, 1, 1)
+                veps = torch.randn(vs.shape, generator=val_gen, device=device, dtype=vs.dtype)
+                vnoisy = vabar.sqrt() * vs + (1.0 - vabar).sqrt() * veps
+                vp_eps, vp_pl, _ = ema_writer(vnoisy, vt, vabar.sqrt(), vst)
+                v_score = (((veps - vp_eps) ** 2).sum(dim=-1, keepdim=True) * vm).sum() / denom
+                v_pl = (F.binary_cross_entropy(vp_pl.clamp(1e-6, 1.0 - 1e-6), vl, reduction='none') * vabar * vm).sum() / denom
+                losses.append(float((v_score + v_pl).item()))
+        return sum(losses) / max(1, len(losses))
+
+    init_m = eval_loader(val_math_loader)
+    init_w = eval_loader(val_words_loader)
+    init_h = eval_loader(val_hexi_loader)
+    print(f'Init | val_hexi={init_h:.4f} | val_words={init_w:.4f} | val_math={init_m:.4f}', flush=True)
+
+    best_val = float('inf')
+    best_ckpt = Path('/content/personal_stroke_denoiser_v14_best.pt')
+    step = 0
+    running_loss = 0.0
+    writer.train()
+
+    while step < total_steps:
+        for strokes, lifts, tokens, loss_mask in train_loader:
+            if step >= total_steps:
+                break
+            set_lr(step)
+            B = strokes.shape[0]
+            strokes, lifts, tokens, loss_mask = strokes.to(device), lifts.to(device), tokens.to(device), loss_mask.to(device)
+            style = random.choice(style_tensors).to(device).expand(B, -1, -1).clone()
+            drop_mask = torch.rand(B, device=device) < 0.12
+            if drop_mask.any():
+                tokens[drop_mask, 0] = 1
+                tokens[drop_mask, 1] = 1
+                tokens[drop_mask, 2:] = 0
+                style[drop_mask] = 0.0
+            t_idx = torch.randint(0, 60, (B,), device=device)
+            abar = alpha[t_idx].reshape(B, 1, 1)
+            eps = torch.randn_like(strokes)
+            noisy = abar.sqrt() * strokes + (1.0 - abar).sqrt() * eps
+            pred_eps, pred_pl, _ = writer(noisy, tokens, abar.sqrt(), style)
+            denom = loss_mask.sum().clamp_min(1.0)
+            score_loss = (((eps - pred_eps) ** 2).sum(dim=-1, keepdim=True) * loss_mask).sum() / denom
+            pl_loss = (F.binary_cross_entropy(pred_pl.clamp(1e-6, 1.0 - 1e-6), lifts, reduction='none') * abar * loss_mask).sum() / denom
+            l2sp = sum((0.16 if is_emb(n) else (0.11 if is_attn(n) else 0.025)) * ((p - theta0[n]) ** 2).mean() for n, p in writer.named_parameters())
+            loss = score_loss + pl_loss + l2sp
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(writer.parameters(), 1.0)
+            optimizer.step()
+            with torch.no_grad():
+                for p_ema, p in zip(ema_writer.parameters(), writer.parameters()):
+                    p_ema.data.mul_(ema_decay).add_(p.data, alpha=1.0 - ema_decay)
+            running_loss += float((score_loss + pl_loss).item())
+            step += 1
+
+            if step % 250 == 0:
+                avg_tr = running_loss / 250.0
+                running_loss = 0.0
+                vh = eval_loader(val_hexi_loader)
+                vw = eval_loader(val_words_loader)
+                vm = eval_loader(val_math_loader)
+                comp = 0.50 * vh + 0.25 * vw + 0.25 * vm
+                ok = (vm <= init_m + 0.008)
+                print(f'Step {step:4d}/{total_steps} | train={avg_tr:.4f} | val_hexi={vh:.4f} | val_w={vw:.4f} | val_m={vm:.4f} | comp={comp:.4f} | ok={ok}', flush=True)
+                if ok and comp < best_val and step >= 500:
+                    best_val = comp
+                    torch.save({
+                        'arch': 'luhman_writer_v1',
+                        'state_dict': {k: v.cpu() for k, v in ema_writer.state_dict().items()},
+                        'styles': [s.half().cpu() for s in style_tensors[:8]],
+                        'cfg_scale': 1.9,
+                        'unit_height': float(v13_state.get('unit_height', 8.6404)),
+                        'steps_per_char': 16.5,
+                        'baseline_frac': float(v13_state.get('baseline_frac', 0.7283)),
+                    }, best_ckpt)
+    print('TRAINING V14 COMPLETE', flush=True)
+
+
+if __name__ == '__main__':
+    main()

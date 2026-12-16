@@ -155,12 +155,21 @@ def stroke_neatness_score(rows, target: str) -> float:
     desc_tol = max(0.16, 1.4 / max(1, len(target)))
     non_desc_devs = []
     float_pen = 0.0
-    for m in body:
+    for idx_b, m in enumerate(body):
         u = (m['xmid'] - minx) / max(raw_w, 1.0)
         in_desc = any(abs(u - du) <= desc_tol for du in desc_xs)
-        if not in_desc:
+        has_base_parent = any(
+            idx_o != idx_b
+            and o['maxy'] >= med_bottom - 0.18 * core_h
+            and (
+                (o['minx'] >= m['minx'] - 0.05 * core_h and o['maxx'] <= m['maxx'] + 0.05 * core_h)
+                or min(o['maxx'], m['maxx']) - max(o['minx'], m['minx']) >= 0.15 * min(max(0.05, o['w']), max(0.05, m['w']))
+            )
+            for idx_o, o in enumerate(body)
+        )
+        if not in_desc and not has_base_parent:
             non_desc_devs.append(abs(m['maxy'] - med_bottom) / core_h)
-        if m['maxy'] < med_bottom - 0.18 * core_h:
+        if m['maxy'] < med_bottom - 0.18 * core_h and not has_base_parent:
             float_pen += (med_bottom - m['maxy']) / core_h - 0.18
 
     baseline_mad = statistics.mean(non_desc_devs) if non_desc_devs else 0.0
@@ -191,11 +200,12 @@ def stroke_neatness_score(rows, target: str) -> float:
     eff_chars = sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in target)
     aspect = raw_w / core_h
     if len(target) >= 3 or (len(target) == 2 and (is_numeric or is_short_sym)):
-        min_ratio = 0.56 if is_numeric else (0.48 if is_short_sym else 0.32)
+        min_ratio = 0.56 if is_numeric else (0.48 if is_short_sym else 0.56)
+        max_ratio = 1.55 if (is_numeric or is_short_sym) else 1.38
         if aspect < min_ratio * eff_chars:
             width_pen = (min_ratio * eff_chars - aspect) * (1.8 if (is_numeric or is_short_sym) else 1.0)
-        elif aspect > 1.55 * eff_chars:
-            width_pen = aspect - 1.55 * eff_chars
+        elif aspect > max_ratio * eff_chars:
+            width_pen = aspect - max_ratio * eff_chars
 
     digit_h_pen = 0.0
     if is_numeric and len(target) >= 2:
@@ -438,7 +448,210 @@ def stroke_neatness_score(rows, target: str) -> float:
                     if not has_tl or has_ll:
                         slant_pen += 0.9
 
-    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen + collision_pen + upright_pen + slant_pen)
+    word_pen = 0.0
+    if not is_numeric and ' ' not in target and len(target) >= 2:
+        if target[0] == 'P':
+            p_strokes = [
+                st for st, m in zip(positions, meta)
+                if m['minx'] <= minx + 0.85 * core_h
+                and not (m['h'] < 0.22 * core_h and m['w'] < 0.22 * core_h)
+            ]
+            p_pts = [p for st in p_strokes for p in st]
+            if p_pts:
+                p_minx, p_maxx = min(p[0] for p in p_pts), max(p[0] for p in p_pts)
+                p_miny, p_maxy = min(p[1] for p in p_pts), max(p[1] for p in p_pts)
+                p_w, p_h = max(0.1, p_maxx - p_minx), max(0.1, p_maxy - p_miny)
+                right_ys = [p[1] for p in p_pts if p[0] >= p_minx + 0.45 * p_w]
+                if not right_ys or min(right_ys) > p_miny + 0.38 * p_h:
+                    word_pen += 1.8
+
+        if target[0] == 'H':
+            h_tall = [
+                m for m in meta
+                if m['minx'] <= minx + 1.25 * core_h and m['h'] >= 0.40 * core_h
+            ]
+            h_bars = [
+                m for m in meta
+                if m['minx'] <= minx + 1.25 * core_h and m['h'] < 0.30 * core_h
+                and m['w'] >= 0.18 * core_h
+            ]
+            if len(h_tall) >= 2:
+                h_tall_sorted = sorted(h_tall, key=lambda m: m['minx'])
+                s1, s2 = h_tall_sorted[0], h_tall_sorted[1]
+                h_miny = min(s1['miny'], s2['miny'])
+                h_maxy = max(s1['maxy'], s2['maxy'])
+                h_span_y = max(0.1, h_maxy - h_miny)
+                if (s2['minx'] - s1['maxx']) > 0.28 * core_h:
+                    has_bridge = any(
+                        b['minx'] <= s1['maxx'] + 0.18 * core_h
+                        and b['maxx'] >= s2['minx'] - 0.18 * core_h
+                        and h_miny + 0.22 * h_span_y <= 0.5 * (b['miny'] + b['maxy']) <= h_maxy - 0.22 * h_span_y
+                        for b in h_bars
+                    )
+                    if not has_bridge:
+                        word_pen += 1.4
+                has_bot_bar = any(
+                    b['minx'] <= s1['maxx'] + 0.20 * core_h
+                    and b['maxx'] >= s2['minx'] - 0.20 * core_h
+                    and 0.5 * (b['miny'] + b['maxy']) > h_maxy - 0.25 * h_span_y
+                    for b in h_bars
+                )
+                if has_bot_bar:
+                    word_pen += 1.6
+            if len(target) >= 2 and target[1] not in 'bdfhklt':
+                n_lead_stems = sum(
+                    1 for m in meta
+                    if m['minx'] <= minx + 1.25 * core_h and m['h'] >= 0.50 * core_h
+                )
+                if n_lead_stems >= 3:
+                    word_pen += 1.5
+
+        if target[0] == 'E':
+            e_meta = [m for m in meta if m['minx'] <= minx + 0.62 * core_h]
+            e_pts = [
+                p for st, m in zip(positions, meta)
+                if m['minx'] <= minx + 0.62 * core_h
+                and not (m['h'] < 0.22 * core_h and m['w'] < 0.22 * core_h)
+                for p in st
+            ]
+            if e_pts:
+                e_minx, e_maxx = min(p[0] for p in e_pts), max(p[0] for p in e_pts)
+                e_miny, e_maxy = min(p[1] for p in e_pts), max(p[1] for p in e_pts)
+                e_w, e_h = max(0.1, e_maxx - e_minx), max(0.1, e_maxy - e_miny)
+                has_tr = any(p[1] <= e_miny + 0.30 * e_h and p[0] >= e_minx + 0.35 * e_w for p in e_pts)
+                has_br = any(p[1] >= e_maxy - 0.30 * e_h and p[0] >= e_minx + 0.35 * e_w for p in e_pts)
+                if not has_tr or not has_br:
+                    word_pen += 1.6
+            if any(m['h'] < 0.26 * core_h and m['w'] > 1.15 * core_h for m in e_meta):
+                word_pen += 1.3
+
+        if any(c in 'EFTH' for c in target):
+            tall_w = [m for m in meta if m['h'] >= 0.35 * core_h]
+            if tall_w:
+                for m in meta:
+                    if m['h'] < 0.24 * core_h and m['w'] >= 0.22 * core_h and m['w'] > 1.8 * max(m['h'], 0.02):
+                        nearest = min(tall_w, key=lambda b: abs(b['xmid'] - m['xmid']))
+                        if m['maxy'] < nearest['miny'] - 0.22 * core_h:
+                            word_pen += 1.3
+
+        if not is_short_sym and len(target) >= 4:
+            w_body = [
+                m for m in meta
+                if m['h'] >= 0.28 * core_h
+                and not (m['h'] < 0.26 * core_h and m['w'] > 1.65 * max(m['h'], 0.02))
+            ]
+            w_cl = []
+            for m in sorted(w_body, key=lambda item: item['minx']):
+                if not w_cl:
+                    w_cl.append({'indices': [m.get('idx', -1)], 'minx': m['minx'], 'maxx': m['maxx'], 'miny': m['miny'], 'maxy': m['maxy'], 'w': max(0.05, m['w'])})
+                else:
+                    prev = w_cl[-1]
+                    overlap = min(prev['maxx'], m['maxx']) - max(prev['minx'], m['minx'])
+                    contained = (m['minx'] >= prev['minx'] - 0.02 * core_h and m['maxx'] <= prev['maxx'] + 0.02 * core_h)
+                    if contained or overlap >= 0.30 * min(prev['w'], max(0.05, m['w'])):
+                        prev['minx'] = min(prev['minx'], m['minx'])
+                        prev['maxx'] = max(prev['maxx'], m['maxx'])
+                        prev['miny'] = min(prev['miny'], m['miny'])
+                        prev['maxy'] = max(prev['maxy'], m['maxy'])
+                        prev['w'] = max(0.05, prev['maxx'] - prev['minx'])
+                    else:
+                        w_cl.append({'indices': [m.get('idx', -1)], 'minx': m['minx'], 'maxx': m['maxx'], 'miny': m['miny'], 'maxy': m['maxy'], 'w': max(0.05, m['w'])})
+            if len(w_cl) >= 2:
+                gaps = [(b['minx'] - a['maxx']) / core_h for a, b in zip(w_cl, w_cl[1:])]
+                for g in gaps:
+                    if g < -0.04:
+                        word_pen += (-0.04 - g) * 3.5
+                if len(gaps) >= 3:
+                    sd = statistics.stdev(gaps)
+                    if sd > 0.14:
+                        word_pen += (sd - 0.14) * 3.5
+            if core_h >= 2.0 and eff_chars > 0.5:
+                w_per_eff = raw_w / eff_chars
+                if w_per_eff < 2.15:
+                    word_pen += (2.15 - w_per_eff) * 0.75
+                elif w_per_eff > 3.75:
+                    word_pen += (w_per_eff - 3.75) * 0.55
+
+            if target[0] == 'i' and w_cl and w_cl[0]['w'] > 0.65 * core_h:
+                has_narrow_lead = any(
+                    m['w'] < 0.28 * core_h and m['minx'] <= minx + 0.15 * core_h
+                    for m in w_body
+                )
+                if not has_narrow_lead:
+                    word_pen += 1.5
+
+            if target[0].isupper() and any(c in 'acemnorsuvwxz' for c in target[1:]) and len(w_cl) >= 2:
+                cap_h_w = w_cl[0]['maxy'] - w_cl[0]['miny']
+                sorted_hs = sorted(c['maxy'] - c['miny'] for c in w_cl[1:])
+                low_xh = sorted_hs[len(sorted_hs) // 3]
+                if low_xh > 0.5 and cap_h_w < 1.28 * low_xh:
+                    word_pen += (1.32 - cap_h_w / low_xh) * 4.5
+
+    if not is_numeric and ' ' not in target and (tgt_stripped == 'f' or (len(target) >= 2 and (target[0] == 'f' or target[-1] == 'f'))):
+        if tgt_stripped == 'f' or target[0] == 'f':
+            f_cands = [m for m in meta if m['minx'] <= minx + 0.85 * core_h]
+        else:
+            f_cands = [m for m in meta if m['maxx'] >= maxx - 0.85 * core_h]
+        f_tall = [m for m in f_cands if m['h'] >= 0.45 * core_h]
+        f_bars = [m for m in f_cands if m['h'] < 0.26 * core_h and m['w'] >= 0.16 * core_h]
+        if f_tall:
+            stem_f = max(f_tall, key=lambda m: m['h'])
+            f_h = max(0.5, stem_f['h'])
+            stem_x = stem_f['xmid']
+            if f_bars:
+                has_cross_f = any(b['minx'] < stem_x - 0.04 * f_h and b['maxx'] > stem_x + 0.08 * f_h for b in f_bars)
+                if not has_cross_f:
+                    word_pen += 1.4
+            elif len(f_tall) == 1:
+                f_idx = meta.index(stem_f)
+                f_pts = positions[f_idx]
+                f_mid_y = 0.5 * (stem_f['miny'] + stem_f['maxy'])
+                has_top_r = any(p[1] <= stem_f['miny'] + 0.30 * f_h and p[0] > stem_x + 0.08 * f_h for p in f_pts)
+                has_mid_r = any(abs(p[1] - f_mid_y) <= 0.24 * f_h and p[0] > stem_x + 0.08 * f_h for p in f_pts)
+                if not (has_top_r and has_mid_r):
+                    word_pen += 1.4
+
+    if tgt_stripped in ('X', 'x'):
+        raw_hx = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
+        miny_x = min(p[1] for p in pts)
+        xmid_x = minx + 0.5 * raw_w
+        ymid_x = miny_x + 0.5 * raw_hx
+        q_tl = any(p[0] <= xmid_x - 0.12 * raw_w and p[1] <= ymid_x - 0.12 * raw_hx for p in pts)
+        q_tr = any(p[0] >= xmid_x + 0.12 * raw_w and p[1] <= ymid_x - 0.12 * raw_hx for p in pts)
+        q_bl = any(p[0] <= xmid_x - 0.12 * raw_w and p[1] >= ymid_x + 0.12 * raw_hx for p in pts)
+        q_br = any(p[0] >= xmid_x + 0.12 * raw_w and p[1] >= ymid_x + 0.12 * raw_hx for p in pts)
+        q_cross = any(abs(p[0] - xmid_x) <= 0.18 * raw_w and abs(p[1] - ymid_x) <= 0.22 * raw_hx for p in pts)
+        if not q_cross:
+            for st in positions:
+                for a, b in zip(st, st[1:]):
+                    mx, my = 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])
+                    if abs(mx - xmid_x) <= 0.18 * raw_w and abs(my - ymid_x) <= 0.22 * raw_hx:
+                        q_cross = True
+                        break
+                if q_cross:
+                    break
+        if not (q_tl and q_tr and q_bl and q_br and q_cross):
+            word_pen += 1.4
+
+    if not is_numeric and ' ' not in target and len(target) >= 3 and n_desc > 0 and n_norm > 0:
+        x_tops = [
+            m['miny'] for m in base_cands
+            if 0.25 * core_h <= m['h'] <= 0.72 * core_h
+        ]
+        med_xtop = statistics.median(x_tops) if x_tops else (med_bottom - 0.58 * core_h)
+        x_h = max(0.5, med_bottom - med_xtop)
+        for du in desc_xs:
+            d_strokes = [
+                m for m in body
+                if abs(((m['xmid'] - minx) / max(raw_w, 1.0)) - du) <= desc_tol
+            ]
+            if d_strokes:
+                d_maxy = max(m['maxy'] for m in d_strokes)
+                d_miny = min(m['miny'] for m in d_strokes)
+                if d_maxy < med_bottom + 0.14 * x_h and d_miny < med_xtop - 0.35 * x_h:
+                    word_pen += 1.6
+
+    return -(1.5 * baseline_mad + 1.2 * float_pen + 1.2 * canyon_pen + 0.8 * width_pen + digit_h_pen + collision_pen + upright_pen + slant_pen + word_pen)
 
 
 _GLYPH_2 = [[(0.12, 0.22), (0.32, 0.04), (0.68, 0.04), (0.88, 0.22), (0.82, 0.44), (0.12, 0.96), (0.90, 0.96)]]
@@ -696,14 +909,25 @@ class WordVerifier:
             elif is_num_tgt:
                 nar_thresh = 0.90
             elif len(tgt_low) == 3:
-                nar_thresh = 0.66
+                nar_thresh = 0.67
+            elif len(tgt_low) <= 6:
+                nar_thresh = 0.80
             else:
-                nar_thresh = 0.75
+                nar_thresh = 0.85
             for (_, orig_idx), nar_pred in zip(ar_pass_positions, nar_preds):
                 np_clean = nar_pred.strip().lower()
                 nar_sim = 1.0 - _edit_distance(np_clean, tgt_low) / max(len(np_clean), len(tgt_low), 1)
                 results[orig_idx]['nar_sim'] = nar_sim
-                if nar_sim < nar_thresh:
+                nar_fail = (nar_sim < nar_thresh)
+                if not is_num_tgt:
+                    if 4 <= len(tgt_low) <= 6 and len(np_clean) != len(tgt_low):
+                        nar_fail = True
+                    elif len(tgt_low) >= 7 and abs(len(np_clean) - len(tgt_low)) > 1:
+                        nar_fail = True
+                    if len(tgt_str) >= 3 and tgt_str[0].isalpha():
+                        if not np_clean or np_clean[0] != tgt_low[0]:
+                            nar_fail = True
+                if nar_fail:
                     results[orig_idx]['passed'] = False
                     results[orig_idx]['clean_pass'] = False
         return results

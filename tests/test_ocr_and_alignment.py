@@ -690,6 +690,260 @@ class OcrAndAlignmentTests(unittest.TestCase):
             self.assertLess(x_dot, x_7)
             self.assertLess(x_7, x_5)
 
+    def test_neatness_penalizes_b_shaped_P_split_H_floating_F_and_uneven_word_spacing(self):
+        # 1. 'P' with tall stem sticking far above a low bowl ('b'-like) vs clean 'P'
+        clean_Pr = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)],
+            [(0.2, 0.3), (2.2, 0.3), (2.4, 2.5), (0.2, 2.9)],
+            [(3.6, 2.6), (3.6, 5.8)],
+            [(3.6, 3.2), (4.8, 2.6)],
+        ])
+        b_shaped_Pr = _strokes_to_deltas([
+            [(0.2, 0.0), (0.2, 5.8)],
+            [(0.2, 3.0), (2.2, 3.0), (2.4, 5.4), (0.2, 5.6)],
+            [(3.6, 2.6), (3.6, 5.8)],
+            [(3.6, 3.2), (4.8, 2.6)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Pr, 'Pr'), stroke_neatness_score(b_shaped_Pr, 'Pr') + 1.2)
+
+        # 2. 'H' split into two stems with no middle crossbar vs bridged 'H'
+        clean_Ha = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)],
+            [(2.4, 0.2), (2.4, 5.8)],
+            [(0.2, 3.0), (2.4, 3.0)],
+            [(3.8, 2.8), (3.6, 5.6), (5.4, 5.6), (5.4, 2.8)],
+        ])
+        split_Ha = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)],
+            [(2.4, 0.2), (2.4, 5.8)],
+            [(3.8, 2.8), (3.6, 5.6), (5.4, 5.6), (5.4, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Ha, 'Ha'), stroke_neatness_score(split_Ha, 'Ha') + 1.0)
+
+        # 3. Floating top bar on 'F' vs attached 'F'
+        clean_Fa = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)],
+            [(0.2, 0.3), (2.4, 0.3)],
+            [(0.2, 2.8), (1.8, 2.8)],
+            [(3.6, 2.8), (3.5, 5.6), (5.2, 5.6), (5.2, 2.8)],
+        ])
+        float_Fa = _strokes_to_deltas([
+            [(0.2, 1.8), (0.2, 5.8)],
+            [(0.2, 0.0), (2.4, 0.0)],
+            [(0.2, 3.4), (1.8, 3.4)],
+            [(3.6, 2.8), (3.5, 5.6), (5.2, 5.6), (5.2, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Fa, 'Fa'), stroke_neatness_score(float_Fa, 'Fa') + 0.9)
+
+        # 4. Highly uneven / crushed multi-letter word vs evenly spaced word
+        even_word = _strokes_to_deltas([
+            [(0.0, 2.0), (0.0, 5.8), (1.6, 5.8), (1.6, 2.0)],
+            [(2.4, 2.0), (2.4, 5.8), (4.0, 5.8), (4.0, 2.0)],
+            [(4.8, 2.0), (4.8, 5.8), (6.4, 5.8), (6.4, 2.0)],
+            [(7.2, 2.0), (7.2, 5.8), (8.8, 5.8), (8.8, 2.0)],
+            [(9.6, 2.0), (9.6, 5.8), (11.2, 5.8), (11.2, 2.0)],
+        ])
+        uneven_word = _strokes_to_deltas([
+            [(0.0, 2.0), (0.0, 5.8), (1.6, 5.8), (1.6, 2.0)],
+            [(1.2, 2.0), (1.2, 5.8), (2.8, 5.8), (2.8, 2.0)],
+            [(5.5, 2.0), (5.5, 5.8), (7.1, 5.8), (7.1, 2.0)],
+            [(7.3, 2.0), (7.3, 5.8), (8.9, 5.8), (8.9, 2.0)],
+            [(9.1, 2.0), (9.1, 5.8), (10.7, 5.8), (10.7, 2.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(even_word, 'audit'), stroke_neatness_score(uneven_word, 'audit') + 0.5)
+
+    def test_word_step_length_scales_by_letter_complexity(self):
+        self.assertLess(PersonalStrokePen._word_step_length('will'), PersonalStrokePen._word_step_length('MMMM'))
+        self.assertLess(PersonalStrokePen._word_step_length('data'), PersonalStrokePen._word_step_length('Probability'))
+
+    def test_pass2e_opens_crushed_word_letters_and_normalizes_sentence_rhythm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Pake'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # Crushed 'P' + 'a' overlapping horizontally, plus a floating top bar over 'F'-style lead
+            crushed = _strokes_to_deltas([
+                [(0.0, 0.2), (0.0, 5.8), (2.0, 2.8), (0.0, 0.2)],  # 'P'
+                [(1.8, 2.6), (1.8, 5.8), (3.6, 5.8), (3.6, 2.6)],  # 'a' crushed into 'P'
+                [(4.2, 2.6), (4.2, 5.8), (5.8, 5.8), (5.8, 2.6)],  # 'k'
+                [(6.4, 2.6), (6.4, 5.8), (8.0, 5.8), (8.0, 2.6)],  # 'e'
+            ])
+            builder._run_pen = lambda content, seed, cb: crushed
+            pts_pake, adv_pake, _ = builder._neural_aligned('Pake', 18)
+            self.assertEqual(len(pts_pake), 4)
+            gap_pa = min(p[0] for p in pts_pake[1]) - max(p[0] for p in pts_pake[0])
+            self.assertGreater(gap_pa, 0.5)
+            # Normalized advance stays near sentence rhythm (~4 * 18 * 0.43 = 31px)
+            self.assertGreater(adv_pake, 22.0)
+            self.assertLess(adv_pake, 45.0)
+
+    def test_pass2e_keeps_H_intact_E_bottom_bar_attached_and_separates_leading_i(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Exposure'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # 1. 'Exposure': long bottom bar on 'E' must stay with 'E' (clamped), not jump onto 'x'
+            exp_raw = _strokes_to_deltas([
+                [(0.2, 0.2), (0.2, 5.8)],                               # 'E' spine
+                [(0.2, 0.3), (2.2, 0.3)],                               # 'E' top bar
+                [(0.2, 2.8), (1.8, 2.8)],                               # 'E' mid bar
+                [(0.2, 5.7), (8.2, 5.7)],                               # 'E' over-long bottom bar
+                [(3.8, 2.6), (5.4, 5.8)], [(5.4, 2.6), (3.8, 5.8)],     # 'x'
+                [(6.2, 2.6), (6.2, 7.6), (7.6, 5.2), (6.2, 3.0)],       # 'p'
+            ])
+            builder._run_pen = lambda content, seed, cb: exp_raw
+            pts_exp, _, _ = builder._neural_aligned('Exp', 18)
+            self.assertLess(max(p[0] for p in pts_exp[3]), min(p[0] for p in pts_exp[6]))
+
+            # 2. 'integer': narrow leading 'i' stem next to 'n' must not be swallowed
+            int_raw = _strokes_to_deltas([
+                [(0.2, 2.6), (0.2, 5.8)],                               # 'i' stem
+                [(0.2, 1.4), (0.3, 1.6)],                               # 'i' dot
+                [(0.4, 2.6), (0.4, 5.8), (1.8, 2.6), (1.8, 5.8)],       # 'n' touching 'i'
+                [(2.8, 1.2), (2.8, 5.8)], [(2.2, 2.8), (3.4, 2.8)],     # 't'
+            ])
+            builder._run_pen = lambda content, seed, cb: int_raw
+            pts_int, _, _ = builder._neural_aligned('int', 18)
+            gap_in = min(p[0] for p in pts_int[2]) - max(p[0] for p in pts_int[0])
+            self.assertGreater(gap_in, 0.8)
+
+            # 3. 'Hash': two 'H' stems + middle crossbar stay merged without over-separating
+            hash_raw = _strokes_to_deltas([
+                [(0.2, 0.2), (0.2, 5.8)],
+                [(2.2, 0.2), (2.2, 5.8)],
+                [(0.2, 3.0), (2.2, 3.0)],
+                [(3.2, 2.6), (3.2, 5.8), (4.8, 5.8), (4.8, 2.6)],
+            ])
+            builder._run_pen = lambda content, seed, cb: hash_raw
+            pts_hash, _, _ = builder._neural_aligned('Ha', 18)
+            h_gap = min(p[0] for p in pts_hash[1]) - max(p[0] for p in pts_hash[0])
+            self.assertLess(h_gap, 12.0)
+
+    def test_neatness_penalizes_bottom_bar_H_bottomless_E_fused_leading_i_and_split_X(self):
+        # 1. Bottom-bar H ('⊥'-like) vs clean H
+        clean_Ha = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(2.4, 0.2), (2.4, 5.8)], [(0.2, 3.0), (2.4, 3.0)],
+            [(3.8, 2.8), (3.6, 5.6), (5.4, 5.6), (5.4, 2.8)],
+        ])
+        bot_Ha = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(2.4, 0.2), (2.4, 5.8)], [(0.2, 5.5), (2.4, 5.5)],
+            [(3.8, 2.8), (3.6, 5.6), (5.4, 5.6), (5.4, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Ha, 'Ha'), stroke_neatness_score(bot_Ha, 'Ha') + 1.0)
+
+        # 2. Bottomless E ('F'-like) vs clean E
+        clean_Ex = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.2, 0.3)], [(0.2, 2.8), (1.8, 2.8)], [(0.2, 5.7), (2.2, 5.7)],
+            [(3.8, 2.6), (5.4, 5.8)], [(5.4, 2.6), (3.8, 5.8)],
+        ])
+        bad_Ex = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.2, 0.3)], [(0.2, 2.8), (1.8, 2.8)],
+            [(3.8, 2.6), (5.4, 5.8)], [(5.4, 2.6), (3.8, 5.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Ex, 'Ex'), stroke_neatness_score(bad_Ex, 'Ex') + 1.0)
+
+        # 3. Fused leading 'i' vs separated leading 'i'
+        clean_into = _strokes_to_deltas([
+            [(0.2, 2.6), (0.2, 5.8)], [(0.2, 1.4), (0.3, 1.6)],
+            [(1.2, 2.6), (1.2, 5.8), (2.8, 2.6), (2.8, 5.8)],
+            [(3.8, 1.0), (3.8, 5.8)], [(3.2, 2.6), (4.4, 2.6)],
+            [(5.4, 2.6), (5.4, 5.8), (7.0, 5.8), (7.0, 2.6), (5.4, 2.6)],
+        ])
+        fused_into = _strokes_to_deltas([
+            [(0.2, 2.6), (0.2, 5.8), (2.8, 2.6), (2.8, 5.8)],
+            [(3.8, 1.0), (3.8, 5.8)], [(3.2, 2.6), (4.4, 2.6)],
+            [(5.4, 2.6), (5.4, 5.8), (7.0, 5.8), (7.0, 2.6), (5.4, 2.6)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_into, 'into'), stroke_neatness_score(fused_into, 'into') + 1.0)
+
+        # 4. Crossed 'X' vs uncrossed ')('
+        good_X = _strokes_to_deltas([[(0.2, 0.2), (2.8, 5.8)], [(2.8, 0.2), (0.2, 5.8)]])
+        split_X = _strokes_to_deltas([[(0.2, 0.2), (0.9, 3.0), (0.2, 5.8)], [(2.8, 0.2), (2.1, 3.0), (2.8, 5.8)]])
+        self.assertGreater(stroke_neatness_score(good_X, 'X'), stroke_neatness_score(split_X, 'X') + 1.0)
+
+    def test_stitch_subwords_descender_alignment_and_neatness_rejects_flying_pyg(self):
+        # 1. Stitching 'Entro' + 'py' keeps 'py' descender tails below 'Entro' baseline
+        left = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.0), (2.0, 5.0)],
+            [(3.0, 2.0), (3.0, 5.0), (5.0, 5.0), (5.0, 2.0)],
+        ])
+        right = _strokes_to_deltas([
+            [(0.0, 2.0), (0.0, 8.0)], [(0.0, 2.2), (1.8, 2.2), (1.8, 5.0), (0.0, 5.0)],
+            [(2.8, 2.0), (3.6, 5.0), (4.4, 2.0), (3.4, 8.0)],
+        ])
+        joined = PersonalStrokePen._stitch_subwords(left, right, gap=0.55, left_text='Entro', right_text='py')
+        pos, _, _, _, _, _ = PersonalStrokePen._decode_polylines(joined)
+        left_base = max(p[1] for p in pos[1])
+        py_tail = max(p[1] for st in pos[2:] for p in st)
+        self.assertGreater(py_tail, left_base + 1.5)
+
+        # 2. Neatness penalizes flying 'g' in 'Edge' and flying 'y' in 'Easy'
+        clean_Edge = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.0, 0.3)], [(0.2, 2.8), (1.6, 2.8)], [(0.2, 5.7), (2.0, 5.7)],
+            [(3.8, 0.2), (3.8, 5.8), (2.6, 5.8), (2.6, 3.0), (3.8, 3.0)],
+            [(4.8, 3.0), (6.0, 3.0), (6.0, 8.0), (4.8, 8.0)],
+            [(7.0, 4.2), (8.2, 4.2), (7.0, 5.8), (8.2, 5.8)],
+        ])
+        flying_Edge = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.0, 0.3)], [(0.2, 2.8), (1.6, 2.8)], [(0.2, 5.7), (2.0, 5.7)],
+            [(3.8, 0.2), (3.8, 5.8), (2.6, 5.8), (2.6, 3.0), (3.8, 3.0)],
+            [(4.8, 0.2), (6.0, 0.2), (6.0, 5.6), (4.8, 5.6)],
+            [(7.0, 4.2), (8.2, 4.2), (7.0, 5.8), (8.2, 5.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Edge, 'Edge'), stroke_neatness_score(flying_Edge, 'Edge') + 1.0)
+
+    def test_capital_height_guard_and_lowercase_f_crossbar_check(self):
+        # 1. Neatness penalizes tiny capital 'E' (same height as lowercase) in 'Encode'
+        tall_Encode = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.0, 0.3)], [(0.2, 2.8), (1.6, 2.8)], [(0.2, 5.7), (2.0, 5.7)],
+            [(3.0, 3.0), (3.0, 5.8), (4.4, 3.0), (4.4, 5.8)],
+            [(5.4, 3.0), (5.4, 5.8), (6.8, 5.8)],
+            [(7.8, 3.0), (7.8, 5.8), (9.2, 5.8), (9.2, 3.0), (7.8, 3.0)],
+            [(10.2, 3.0), (10.2, 5.8), (11.6, 5.8)],
+        ])
+        tiny_Encode = _strokes_to_deltas([
+            [(0.2, 3.0), (0.2, 5.8)], [(0.2, 3.1), (1.6, 3.1)], [(0.2, 4.4), (1.4, 4.4)], [(0.2, 5.7), (1.6, 5.7)],
+            [(2.6, 3.0), (2.6, 5.8), (4.0, 3.0), (4.0, 5.8)],
+            [(5.0, 3.0), (5.0, 5.8), (6.4, 5.8)],
+            [(7.4, 3.0), (7.4, 5.8), (8.8, 5.8), (8.8, 3.0), (7.4, 3.0)],
+            [(9.8, 3.0), (9.8, 5.8), (11.2, 5.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(tall_Encode, 'Encode'), stroke_neatness_score(tiny_Encode, 'Encode') + 0.8)
+
+        # 2. Neatness penalizes left-only crossbar 'f' in 'Half'
+        clean_Half = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(1.6, 0.2), (1.6, 5.8)], [(0.2, 3.0), (1.6, 3.0)],
+            [(2.4, 3.0), (2.4, 5.8), (3.6, 5.8), (3.6, 3.0)],
+            [(4.4, 0.4), (4.4, 5.8)],
+            [(6.4, 0.8), (5.9, 0.3), (5.4, 0.8), (5.4, 5.8)], [(4.8, 3.0), (6.4, 3.0)],
+        ])
+        bad_Half = _strokes_to_deltas([
+            [(0.2, 0.2), (0.2, 5.8)], [(1.6, 0.2), (1.6, 5.8)], [(0.2, 3.0), (1.6, 3.0)],
+            [(2.4, 3.0), (2.4, 5.8), (3.6, 5.8), (3.6, 3.0)],
+            [(4.4, 0.4), (4.4, 5.8)],
+            [(6.2, 0.4), (6.2, 5.8)], [(5.0, 3.0), (6.2, 3.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_Half, 'Half'), stroke_neatness_score(bad_Half, 'Half') + 1.0)
+
+        # 3. Pass 2e lifts a tiny 'E' in 'Encode' cleanly taller than lowercase letters
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Encode'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            builder._run_pen = lambda content, seed, cb: tiny_Encode
+            pts_enc, _, _ = builder._neural_aligned('Encode', 18)
+            e_h = max(p[1] for st in pts_enc[:4] for p in st) - min(p[1] for st in pts_enc[:4] for p in st)
+            n_h = max(p[1] for p in pts_enc[4]) - min(p[1] for p in pts_enc[4])
+            self.assertGreater(e_h, n_h * 1.30)
+
 
 if __name__ == '__main__':
     unittest.main()
