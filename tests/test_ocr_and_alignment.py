@@ -600,7 +600,95 @@ class OcrAndAlignmentTests(unittest.TestCase):
 
     def test_numeric_step_length_scales_for_complex_multidigit_numbers(self):
         self.assertGreaterEqual(PersonalStrokePen._numeric_step_length('480'), 72)
-        self.assertGreaterEqual(PersonalStrokePen._numeric_step_length('7542'), 88)
+        self.assertGreaterEqual(PersonalStrokePen._numeric_step_length('7542'), 92)
+
+    def test_neatness_rejects_multidigit_barless_5_and_detached_7_crossbar(self):
+        clean_75 = _strokes_to_deltas([
+            [(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)],
+            [(0.8, 3.0), (2.4, 3.0)],
+            [(4.2, 0.2), (4.0, 2.8), (6.2, 3.2), (6.0, 5.6), (4.2, 5.8)],
+            [(4.1, 0.2), (6.5, 0.2)],
+        ])
+        barless_5_in_75 = _strokes_to_deltas([
+            [(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)],
+            [(0.8, 3.0), (2.4, 3.0)],
+            [(4.2, 0.2), (4.0, 2.8), (6.2, 3.2), (6.0, 5.6), (4.2, 5.8)],
+        ])
+        detached_7_in_75 = _strokes_to_deltas([
+            [(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)],
+            [(2.6, 3.0), (4.0, 3.0)],
+            [(5.2, 0.2), (5.0, 2.8), (7.2, 3.2), (7.0, 5.6), (5.2, 5.8)],
+            [(5.1, 0.2), (7.5, 0.2)],
+        ])
+        clean_score = stroke_neatness_score(clean_75, '75')
+        self.assertGreater(clean_score, -0.15)
+        self.assertLess(stroke_neatness_score(barless_5_in_75, '75'), clean_score - 0.8)
+        self.assertLess(stroke_neatness_score(detached_7_in_75, '75'), clean_score - 0.8)
+
+    def test_pass2d_preserves_5_roof_and_centers_drifted_7_crossbar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '75'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # '7' with right-drifted crossbar + '5' with separate top roof stroke
+            raw_75 = _strokes_to_deltas([
+                [(0.2, 0.2), (2.8, 0.2), (2.1, 3.0), (1.4, 5.8)],  # '7' main
+                [(2.3, 3.0), (3.8, 3.0)],                          # '7' drifted crossbar (right of stem x=2.1)
+                [(4.5, 0.4), (4.3, 2.8), (6.4, 3.3), (6.2, 5.6), (4.4, 5.8)],  # '5' body
+                [(4.4, 0.2), (6.6, 0.2)],                          # '5' separate top roof
+            ])
+            builder._run_pen = lambda content, seed, cb: raw_75
+            pts_75, _, _ = builder._neural_aligned('75', 18)
+            self.assertEqual(len(pts_75), 4)
+
+            # '7' crossbar must cross the '7' stem horizontally
+            y7_min = min(p[1] for p in pts_75[0])
+            y7_max = max(p[1] for p in pts_75[0])
+            stem_mid_xs = [p[0] for p in pts_75[0] if y7_min + 0.2 * (y7_max - y7_min) <= p[1] <= y7_min + 0.8 * (y7_max - y7_min)]
+            bar7_min_x = min(p[0] for p in pts_75[1])
+            bar7_max_x = max(p[0] for p in pts_75[1])
+            stem_mid_x = sum(stem_mid_xs) / len(stem_mid_xs)
+            self.assertLess(bar7_min_x, stem_mid_x)
+            self.assertGreater(bar7_max_x, stem_mid_x)
+
+            # '5' roof must remain aligned over the '5' body (not treated as decimal dot)
+            body5_min_x = min(p[0] for p in pts_75[2])
+            body5_max_x = max(p[0] for p in pts_75[2])
+            body5_min_y = min(p[1] for p in pts_75[2])
+            roof5_mid_x = 0.5 * (min(p[0] for p in pts_75[3]) + max(p[0] for p in pts_75[3]))
+            roof5_mid_y = 0.5 * (min(p[1] for p in pts_75[3]) + max(p[1] for p in pts_75[3]))
+            self.assertGreaterEqual(roof5_mid_x, body5_min_x - 2.0)
+            self.assertLessEqual(roof5_mid_x, body5_max_x + 2.0)
+            self.assertLessEqual(roof5_mid_y, body5_min_y + 3.0)
+
+    def test_pass2db_preserves_decimal_dot_order_before_overhanging_7(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '4.75'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # '.' at x=3.5..3.65; '7' top hook overhangs left to x=3.2 while its stem/center is at x=4.6
+            raw_475 = _strokes_to_deltas([
+                [(0.2, 0.2), (0.1, 3.0), (2.6, 3.0), (2.6, 0.2), (2.4, 5.8)],   # '4'
+                [(3.50, 5.75), (3.65, 5.85)],                                   # '.'
+                [(3.2, 0.4), (3.6, 0.2), (5.8, 0.2), (4.4, 5.8)],               # '7' main (overhangs dot minx)
+                [(4.0, 3.0), (5.5, 3.0)],                                       # '7' crossbar
+                [(6.6, 0.2), (6.5, 2.8), (8.6, 3.3), (8.4, 5.6), (6.6, 5.8)],   # '5' body
+                [(6.5, 0.2), (8.7, 0.2)],                                       # '5' roof
+            ])
+            builder._run_pen = lambda content, seed, cb: raw_475
+            pts, _, _ = builder._neural_aligned('4.75', 18)
+            self.assertEqual(len(pts), 6)
+            xmid = lambda i: 0.5 * (min(p[0] for p in pts[i]) + max(p[0] for p in pts[i]))
+            x_4, x_dot, x_7, x_5 = xmid(0), xmid(1), xmid(2), xmid(4)
+            self.assertLess(x_4, x_dot)
+            self.assertLess(x_dot, x_7)
+            self.assertLess(x_7, x_5)
 
 
 if __name__ == '__main__':

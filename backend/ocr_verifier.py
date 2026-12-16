@@ -313,6 +313,79 @@ def stroke_neatness_score(rows, target: str) -> float:
             if spread > 0.24:
                 slant_pen += (spread - 0.24) * 3.0
 
+        # Auxiliary horizontal bars (5 roof, 7 crossbar) and per-digit 5/7 structural gates
+        s_assigned = {idx_p for cl in s_clusters for idx_p in cl['indices']}
+        aux_bars = []
+        for idx_p, m in enumerate(meta):
+            if idx_p in s_assigned:
+                continue
+            if lead_minus_s and m['h'] < 0.30 * core_h and m['minx'] <= minx + 0.22 * raw_w:
+                continue
+            is_tiny_dot = (m['h'] < 0.28 * core_h and m['w'] < 0.24 * core_h) or (
+                m['h'] < 0.24 * core_h and m['w'] < 0.35 * core_h and (0.5 * (m['miny'] + m['maxy']) >= med_bottom - 0.26 * core_h)
+            )
+            if is_tiny_dot:
+                continue
+            if m['h'] < 0.28 * core_h and 0.22 * core_h <= m['w'] <= 1.15 * core_h:
+                aux_bars.append((idx_p, m))
+
+        for idx_p, m in aux_bars:
+            if not s_clusters:
+                slant_pen += 1.5
+                continue
+            nearest = min(
+                s_clusters,
+                key=lambda cl: max(0.0, cl['minx'] - m['maxx'], m['minx'] - cl['maxx']),
+            )
+            gap_to_cl = max(0.0, nearest['minx'] - m['maxx'], m['minx'] - nearest['maxx'])
+            if gap_to_cl > 0.45 * core_h:
+                slant_pen += 1.5
+            else:
+                nearest['indices'].append(idx_p)
+                nearest['minx'] = min(nearest['minx'], m['minx'])
+                nearest['maxx'] = max(nearest['maxx'], m['maxx'])
+                nearest['miny'] = min(nearest['miny'], m['miny'])
+                nearest['maxy'] = max(nearest['maxy'], m['maxy'])
+
+        def _check_7_crossbar(cl_positions, c_miny, c_maxy, c_h) -> float:
+            if len(cl_positions) < 2:
+                return 0.0
+            main_st = max(cl_positions, key=lambda st: max(p[1] for p in st) - min(p[1] for p in st))
+            for st in cl_positions:
+                if st is main_st:
+                    continue
+                sxs = [p[0] for p in st]
+                sys_ = [p[1] for p in st]
+                bw, bh = max(sxs) - min(sxs), max(sys_) - min(sys_)
+                mid_yb = 0.5 * (min(sys_) + max(sys_))
+                if bh < 0.28 * c_h and bw >= 0.20 * c_h and c_miny + 0.20 * c_h <= mid_yb <= c_maxy - 0.20 * c_h:
+                    near_x = [p[0] for p in main_st if abs(p[1] - mid_yb) <= 0.22 * c_h]
+                    stem_x = statistics.mean(near_x) if near_x else 0.5 * (min(p[0] for p in main_st) + max(p[0] for p in main_st))
+                    if min(sxs) > stem_x - 0.03 * c_h or max(sxs) < stem_x + 0.03 * c_h:
+                        return 1.4
+            return 0.0
+
+        digits_only = [c for c in target if c.isdigit()]
+        if len(digits_only) >= 2 and len(s_clusters) == len(digits_only):
+            for d_ch, cl in zip(digits_only, s_clusters):
+                cl_pos = [positions[i] for i in cl['indices']]
+                cl_pts = [p for st in cl_pos for p in st]
+                if not cl_pts:
+                    continue
+                c_minx, c_maxx = min(p[0] for p in cl_pts), max(p[0] for p in cl_pts)
+                c_miny, c_maxy = min(p[1] for p in cl_pts), max(p[1] for p in cl_pts)
+                c_w, c_h = max(0.1, c_maxx - c_minx), max(0.1, c_maxy - c_miny)
+                if d_ch == '5':
+                    top_xs_c = [p[0] for p in cl_pts if p[1] <= c_miny + 0.28 * c_h]
+                    if not top_xs_c or (max(top_xs_c) - min(top_xs_c)) < 0.36 * c_w or max(top_xs_c) < c_minx + 0.56 * c_w:
+                        slant_pen += 1.4
+                elif d_ch == '7':
+                    slant_pen += _check_7_crossbar(cl_pos, c_miny, c_maxy, c_h)
+                    main_7 = max(cl_pos, key=lambda st: max(p[1] for p in st) - min(p[1] for p in st))
+                    rm_7 = max(main_7, key=lambda p: p[0])
+                    if rm_7[1] > c_miny + 0.34 * c_h:
+                        slant_pen += 0.9
+
         if len(tgt_stripped) == 1:
             asp = raw_w / raw_h
             miny_s = min(p[1] for p in pts)
@@ -335,6 +408,7 @@ def stroke_neatness_score(rows, target: str) -> float:
                 rightmost_7 = max(tallest_7, key=lambda p: p[0])
                 if rightmost_7[1] > miny_s + 0.32 * raw_h:
                     slant_pen += 0.9
+                slant_pen += _check_7_crossbar(positions, miny_s, maxy_s, raw_h)
             elif tgt_stripped == '8':
                 mid_y = 0.5 * (miny_s + maxy_s)
                 top_pts = [p for p in pts if p[1] <= mid_y]

@@ -193,9 +193,9 @@ class PersonalStrokePen:
     def _numeric_step_length(text: str, steps_mult: float = 1.0) -> int:
         tot = 8.0
         for ch in text:
-            if ch in '046789':
+            if ch in '0456789':
                 tot += 22.0
-            elif ch in '235':
+            elif ch in '23':
                 tot += 18.0
             elif ch == '1':
                 tot += 13.0

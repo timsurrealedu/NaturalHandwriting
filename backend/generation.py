@@ -327,6 +327,23 @@ class Builder:
                     host['indices'].append(r_idx)
                     host['miny']=min(host['miny'],rm['miny'])
                     host['maxy']=max(host['maxy'],rm['maxy'])
+            # Attach auxiliary horizontal bars (normal 5 roof, 7 crossbar) to parent digit BEFORE scaling/slanting
+            if comps:
+                attached_d=set(idx_s for c in comps for idx_s in c['indices'])
+                med_bot_d=statistics.median(c['maxy'] for c in comps)
+                for m in smeta:
+                    if m['idx'] in attached_d:
+                        continue
+                    if lead_minus and m['h']<0.30*core_d and m['minx']<=minx_d+0.22*span_d:
+                        continue
+                    ymid_m=0.5*(m['miny']+m['maxy'])
+                    is_dot_m=(m['w']<0.30*core_d and ymid_m>med_bot_d-0.28*core_d and m['w']<=1.8*max(m['h'],0.02))
+                    if m['h']<0.28*core_d and m['w']>=0.22*core_d and not is_dot_m:
+                        rm_mid=0.5*(m['minx']+m['maxx'])
+                        host=min(comps,key=lambda c:max(0.0,c['minx']-m['maxx'],m['minx']-c['maxx'])+0.15*abs(0.5*(c['minx']+c['maxx'])-rm_mid))
+                        host['indices'].append(m['idx'])
+                        host['miny']=min(host['miny'],m['miny'])
+                        host['maxy']=max(host['maxy'],m['maxy'])
             for c in comps:
                 c['h']=c['maxy']-c['miny']
             digit_comps=[c for c in comps if c['h']>=0.30*core_d]
@@ -364,6 +381,29 @@ class Builder:
                     mid_y=0.5*(c['miny']+c['maxy'])
                     for idx_st in c['indices']:
                         positions[idx_st]=[(px+corr*(py-mid_y),py) for px,py in positions[idx_st]]
+            # Soft '7' crossbar stem-crossing repair when a middle bar drifted off its stem
+            if '7' in content and digit_comps:
+                for c in digit_comps:
+                    if len(c['indices'])<2 or c['h']<1.0:
+                        continue
+                    main_idx=max(c['indices'],key=lambda i:max(p[1] for p in positions[i])-min(p[1] for p in positions[i]))
+                    main_st=positions[main_idx]
+                    c_miny_7=min(p[1] for idx_st in c['indices'] for p in positions[idx_st])
+                    c_maxy_7=max(p[1] for idx_st in c['indices'] for p in positions[idx_st])
+                    c_h_7=max(1.0,c_maxy_7-c_miny_7)
+                    for idx_st in c['indices']:
+                        if idx_st==main_idx:
+                            continue
+                        st=positions[idx_st]
+                        sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
+                        bw,bh=max(sxs)-min(sxs),max(sys_)-min(sys_)
+                        mid_yb=0.5*(min(sys_)+max(sys_))
+                        if bh<0.26*c_h_7 and bw>=0.22*c_h_7 and c_miny_7+0.22*c_h_7<=mid_yb<=c_maxy_7-0.22*c_h_7:
+                            near_x=[p[0] for p in main_st if abs(p[1]-mid_yb)<=0.22*c_h_7]
+                            stem_x=statistics.mean(near_x) if near_x else 0.5*(min(p[0] for p in main_st)+max(p[0] for p in main_st))
+                            if min(sxs)>stem_x-0.04*c_h_7 or max(sxs)<stem_x+0.04*c_h_7:
+                                dx_7=stem_x-0.5*(min(sxs)+max(sxs))
+                                positions[idx_st]=[(px+dx_7,py) for px,py in st]
             # Snap interior decimal dots cleanly near digit baseline
             smeta=_sboxes(positions)
             if digit_comps and len(positions)>=2:
@@ -371,7 +411,9 @@ class Builder:
                 dig_maxx=max(max(p[0] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
                 bl_dot=statistics.median(max(p[1] for idx_st in c['indices'] for p in positions[idx_st]) for c in digit_comps)
                 for m in smeta:
-                    if m['h']<0.28*core_d and m['w']<0.35*core_d:
+                    if (m['h']<0.28*core_d and m['w']<0.35*core_d
+                            and not (m['w']>0.26*core_d and m['w']>1.8*max(m['h'],0.02))
+                            and 0.5*(m['miny']+m['maxy'])>=bl_dot-0.35*core_d):
                         xmid=0.5*(m['minx']+m['maxx'])
                         if dig_minx+0.05*core_d<xmid<dig_maxx-0.05*core_d:
                             dy_dot=(bl_dot-0.04*core_d)-m['maxy']
@@ -391,15 +433,20 @@ class Builder:
                 sxs=[p[0] for p in st]; sys_=[p[1] for p in st]
                 cmeta.append({'idx':idx_p,'minx':min(sxs),'maxx':max(sxs),'miny':min(sys_),'maxy':max(sys_),
                               'w':max(sxs)-min(sxs),'h':max(sys_)-min(sys_),'xmid':0.5*(min(sxs)+max(sxs))})
-            dots_c=[m for m in cmeta if m['h']<0.28*core_c and m['w']<0.35*core_c]
+            dig_bounds=[m for m in cmeta if m['h']>=0.28*core_c]
+            bl_est=statistics.median(m['maxy'] for m in dig_bounds) if dig_bounds else max(m['maxy'] for m in cmeta)
+            dots_c=[
+                m for m in cmeta
+                if m['h']<0.28*core_c and m['w']<0.35*core_c
+                and not (m['w']>0.26*core_c and m['w']>1.8*max(m['h'],0.02))
+                and 0.5*(m['miny']+m['maxy'])>=bl_est-0.30*core_c
+            ]
             dot_idxs=set()
-            if is_numeric:
-                dig_bounds=[m for m in cmeta if m['h']>=0.28*core_c]
-                if dig_bounds:
-                    d_lo=min(m['minx'] for m in dig_bounds); d_hi=max(m['maxx'] for m in dig_bounds)
-                    for dm in dots_c:
-                        if d_lo+0.05*core_c<dm['xmid']<d_hi-0.05*core_c:
-                            dot_idxs.add(dm['idx'])
+            if is_numeric and dig_bounds:
+                d_lo=min(m['minx'] for m in dig_bounds); d_hi=max(m['maxx'] for m in dig_bounds)
+                for dm in dots_c:
+                    if d_lo+0.05*core_c<dm['xmid']<d_hi-0.05*core_c:
+                        dot_idxs.add(dm['idx'])
             minus_idxs=set()
             if is_numeric and lead_minus_c:
                 for m in cmeta:
@@ -443,7 +490,7 @@ class Builder:
                 for mi in minus_idxs:
                     mm=cmeta[mi]
                     c_clusters.append({'indices':[mi],'minx':mm['minx'],'maxx':mm['maxx'],'w':max(0.05,mm['w']),'is_dot':False,'is_minus':True})
-                c_clusters.sort(key=lambda cl:cl['minx'])
+                c_clusters.sort(key=lambda cl:0.5*(cl['minx']+cl['maxx']))
                 if len(c_clusters)>=2:
                     cl_shift=[0.0]*len(positions)
                     cum_dx=0.0
