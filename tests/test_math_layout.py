@@ -7,7 +7,8 @@ from unittest.mock import patch
 import numpy as np
 from pathlib import Path
 
-from backend.generation import Builder
+from backend.generation import Builder, regenerate_block
+from backend.layout import is_multiline_math
 from backend.math_layout import measure_latex
 from backend.schema import InvalidInput, page_spec
 from backend.storage import Store
@@ -113,6 +114,94 @@ class MathLayoutTests(unittest.TestCase):
         ys = [p['y'] for p in pts]
         self.assertLessEqual(max(ys) - min(ys), 24.0 * 0.38)
         self.assertGreaterEqual(min(ys), 100.0 + 24.0 * 0.60)
+
+    def test_single_line_math_stays_within_lined_paper_band_and_multiline_excluded(self):
+        # 1. Classification
+        for single in (
+            r'dp[i] = dp[i-1] + dp[i-2] \quad (i \ge 2)',
+            r'x^2 + y_1 = z',
+            r'S = \sqrt{x^2 + 1}',
+        ):
+            self.assertFalse(is_multiline_math({'latex': single, **measure_latex(single)}), single)
+        for multi in (
+            r'\frac{1}{2}',
+            r'\binom{n}{k}',
+            r'\sum_{i=1}^n x_i',
+            r'\begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}',
+            r'a = 1 \\ b = 2',
+        ):
+            self.assertTrue(is_multiline_math({'latex': multi, **measure_latex(multi)}), multi)
+
+        # 2. Single-line equation on rule=24 lined paper stays strictly inside one ruled band
+        def _fake_desc_pen(_self, content, seed, cb):
+            # Include deep 'p' descender so the clamp path is exercised
+            if 'p' in content:
+                pts = [[(0.0, 2.0), (0.0, 10.5)], [(0.0, 2.0), (1.8, 2.0), (1.8, 4.8), (0.0, 5.0)]]
+            else:
+                pts = [[(i * 1.8, 2.0), (i * 1.8, 5.0)] for i in range(max(1, len(content)))]
+            out, px, py = [], 0.0, 0.0
+            for st in pts:
+                for i, (nx, ny) in enumerate(st):
+                    out.append([nx - px, -(ny - py), 1.0 if i == 0 else 0.0])
+                    px, py = nx, ny
+            return np.array(out, dtype=np.float32)
+
+        spec = page_spec({
+            'paper': {'style': 'lined', 'spacing': 24},
+            'layout': 'flow',
+            'blocks': [
+                {'kind': 'math', 'latex': r'dp[i] = dp[i-1] + dp[i-2] \quad (i \ge 2)'},
+                {'kind': 'text', 'text': 'Step 3 (Bottom-up pseudocode)'},
+            ],
+        })
+        with patch.object(Builder, '_run_pen', _fake_desc_pen):
+            pages, mapping, warnings = Builder(self.store, self.profile, spec, seed=7).build()
+        math_bl = mapping[0]['layoutStart']['y']
+        next_bl = mapping[1]['layoutStart']['y']
+        self.assertEqual(math_bl, 74.0)
+        self.assertEqual(next_bl, 98.0)
+
+        math_ids = set(mapping[0]['strokeIds'])
+        math_strokes = [s for s in pages[0]['strokes'] if s['id'] in math_ids]
+        self.assertTrue(math_strokes)
+        min_y = min(p['y'] for s in math_strokes for p in s['points'])
+        max_y = max(p['y'] for s in math_strokes for p in s['points'])
+        self.assertGreater(min_y, math_bl - 24.0 + 2.0)
+        self.assertLessEqual(max_y, math_bl + 7.0)
+
+        # 3. Multi-line fraction is NOT squeezed into 1 ruled line
+        frac_spec = page_spec({
+            'paper': {'style': 'lined', 'spacing': 24},
+            'layout': 'flow',
+            'blocks': [{'kind': 'math', 'latex': r'\frac{dp[i-1] + dp[i-2]}{2}'}],
+        })
+        with patch.object(Builder, '_run_pen', _fake_desc_pen):
+            fpages, fmapping, _ = Builder(self.store, self.profile, frac_spec, seed=7).build()
+        f_pts = [p['y'] for s in fpages[0]['strokes'] for p in s['points']]
+        self.assertGreater(max(f_pts) - min(f_pts), 30.0)
+
+        # 4. regenerate_block works cleanly on single-line math on lined paper
+        prev = {
+            'id': '00000000-0000-4000-8000-000000000099',
+            'pages': pages,
+            'spec': spec,
+            'blocks': mapping,
+            'generation': {
+                'seed': 7,
+                'blockSeeds': {m['id']: 7 for m in mapping},
+                'warnings': warnings,
+            },
+        }
+        with patch.object(Builder, '_run_pen', _fake_desc_pen):
+            new_pages, new_blocks, _, _ = regenerate_block(
+                self.store, self.profile, prev, spec, mapping[0]['id'], 21, lambda: False, lambda *a: None
+            )
+        kept = set(mapping[1]['strokeIds'])
+        self.assertEqual(
+            [s for s in pages[0]['strokes'] if s['id'] in kept],
+            [s for s in new_pages[0]['strokes'] if s['id'] in kept],
+        )
+        self.assertEqual(new_blocks[0]['layoutStart']['y'], 74.0)
 
 
 if __name__ == '__main__':

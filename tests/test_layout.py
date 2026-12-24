@@ -7,7 +7,7 @@ from pathlib import Path
 
 from backend import composer, references
 from backend.generation import Builder, regenerate_block
-from backend.layout import analyze_block, plan_bands, wrap_words_for_width
+from backend.layout import analyze_block, extract_item_number, plan_bands, wrap_words_for_width
 from backend.references import DEFAULT_LAYOUT_STYLE, DEFAULT_STYLE
 from backend.schema import DEFAULT_PAPER, InvalidInput, page_spec
 from backend.storage import Store
@@ -272,6 +272,172 @@ class MultiColumnRegenerationTests(unittest.TestCase):
             with patch.object(Builder, '_run_pen', fake_pen):
                 pages, _, _ = Builder(store, profile, spec, seed=11).build()
             self.assertGreater(len(pages[0]['strokes']), 20)
+
+    def test_item_number_extraction_and_prose_lead_in_role(self):
+        self.assertEqual(extract_item_number('1. Climbing Stairs'), '1')
+        self.assertEqual(extract_item_number('2) House Robber'), '2')
+        self.assertEqual(extract_item_number('Problem 3: Knapsack'), '3')
+        self.assertEqual(extract_item_number('Soal 4 - Graf'), '4')
+        self.assertEqual(extract_item_number('#5. Tree'), '5')
+        self.assertEqual(extract_item_number('1a. Grammar'), '1')
+        self.assertIsNone(extract_item_number('Step 1 (Structure): Reaching step i'))
+        self.assertIsNone(extract_item_number('Langkah 2: Hitung nilai'))
+        self.assertIsNone(extract_item_number('Session 15: DP Intro & Kadane'))
+        self.assertIsNone(extract_item_number('Example 1: Base case'))
+        self.assertIsNone(extract_item_number('a) subitem'))
+        self.assertIsNone(extract_item_number('3.14 is pi'))
+
+        step_note = {'kind': 'text', 'text': 'Step 1: Base case'}
+        note_lbl = {'kind': 'text', 'text': 'Note: check bounds'}
+        self.assertEqual(analyze_block(0, step_note, DEFAULT_PAPER, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE).role, 'prose')
+        self.assertEqual(analyze_block(1, note_lbl, DEFAULT_PAPER, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE).role, 'prose')
+
+    def test_vertical_gap_discipline_same_number_and_max_two_lines_between_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            profile = {
+                'id': store.new_id(), 'name': 'GapPen', 'revision': 1, 'references': [],
+                'motionSource': 'inferred', 'style': {**DEFAULT_STYLE, 'height': 18.0}, 'symbols': {},
+            }
+            spec = page_spec({
+                'paper': {'style': 'lined', 'spacing': 24},
+                'layout': 'auto',
+                'blocks': [
+                    {'kind': 'heading', 'text': 'Session 15: DP Intro & Kadane'},
+                    {'kind': 'heading', 'text': '1. Climbing Stairs'},
+                    {'kind': 'text', 'text': 'Step 1 (Structure): Base case'},
+                    {'kind': 'text', 'text': 'Step 2 (Recurrence): Combine choices'},
+                    {'kind': 'math', 'latex': 'f(n) = f(n-1) + f(n-2)'},
+                    {'kind': 'text', 'text': 'Step 3: Return f(n)'},
+                    {'kind': 'heading', 'text': '2. House Robber'},
+                    {'kind': 'text', 'text': 'Step 1: Choose rob or skip'},
+                ],
+            })
+            fake_pen = lambda _s, content, _seed, _cb: np.array(
+                [[0.0, 0.0, 1.0]] + [[2.0, -3.0, 0.0], [2.0, 3.0, 0.0], [1.5, 0.0, 1.0]] * max(1, len(content)),
+                dtype=np.float32,
+            )
+            with patch.object(Builder, '_run_pen', fake_pen):
+                _, mapping, _ = Builder(store, profile, spec, seed=12).build()
+
+            # Heading 1 -> Step 1: 0 blank lines (24px step)
+            self.assertEqual(mapping[2]['layoutStart']['y'] - mapping[1]['layoutStart']['y'], 24.0)
+            # Step 1 -> Step 2: 0 blank lines (24px step)
+            self.assertEqual(mapping[3]['layoutStart']['y'] - mapping[2]['layoutStart']['y'], 24.0)
+            # End of #1 (Step 3, single line at y_s -> ends at y_s + 24) -> #2 heading: exactly 2 blank lines (48px gap, 72px baseline delta)
+            delta_1_to_2 = mapping[6]['layoutStart']['y'] - mapping[5]['layoutStart']['y']
+            self.assertLessEqual(delta_1_to_2, 72.0)
+            self.assertEqual(delta_1_to_2, 72.0)
+            # Heading 2 -> Step 1: 0 blank lines (24px step)
+            self.assertEqual(mapping[7]['layoutStart']['y'] - mapping[6]['layoutStart']['y'], 24.0)
+
+            # Compact mode caps inter-number gap at 1 blank line (48px baseline delta)
+            compact_spec = page_spec({**spec, 'layout': 'compact'})
+            with patch.object(Builder, '_run_pen', fake_pen):
+                _, cmap, _ = Builder(store, profile, compact_spec, seed=12).build()
+            self.assertEqual(cmap[6]['layoutStart']['y'] - cmap[5]['layoutStart']['y'], 48.0)
+
+            # Multiple blank lines inside a single text block collapse to 0 (same number) or <=2 (new number)
+            inner_spec = page_spec({
+                'paper': {'style': 'lined', 'spacing': 24},
+                'blocks': [{'kind': 'text', 'text': '1. First\n\n\n\nSame item\n\n\n\n2. Second'}],
+            })
+            captured_ys = []
+            real_wr = Builder.write_run
+            def spy_wr(bself, content, x, y, *args, **kwargs):
+                captured_ys.append((content, kwargs.get('baseline_y', y)))
+                return real_wr(bself, content, x, y, *args, **kwargs)
+            with patch.object(Builder, '_run_pen', fake_pen), patch.object(Builder, 'write_run', spy_wr):
+                Builder(store, profile, inner_spec, seed=13).build()
+            self.assertEqual(len(captured_ys), 3)
+            self.assertEqual(captured_ys[1][1] - captured_ys[0][1], 24.0)
+            self.assertEqual(captured_ys[2][1] - captured_ys[1][1], 72.0)
+
+    def test_full_line_measured_wrapping_and_divided_page_columns(self):
+        from types import SimpleNamespace
+
+        sentence = 'Step 1 (Structure): Reaching step i happens either by taking 1 step from i-1, or 2 steps from i-2.'
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            profile = {
+                'id': store.new_id(), 'name': 'WrapPen', 'revision': 1, 'references': [],
+                'motionSource': 'inferred', 'style': {**DEFAULT_STYLE, 'height': 18.0}, 'symbols': {},
+            }
+            spec = page_spec({
+                'paper': {'style': 'lined', 'spacing': 24},
+                'blocks': [{'kind': 'text', 'text': sentence}],
+            })
+            builder = Builder(store, profile, spec, seed=5)
+            builder.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+
+            def _fake_word(content, seed, cb):
+                # Deterministic ~0.43 * height advance per char matching real _neural_aligned proportions
+                pts = []
+                cx = 0.0
+                for _ in content:
+                    pts.append([(cx, 2.0), (cx, 5.2), (cx + 1.4, 5.2)])
+                    cx += 2.0
+                out = []
+                px, py = 0.0, 0.0
+                for st in pts:
+                    for i, (nx, ny) in enumerate(st):
+                        out.append([nx - px, -(ny - py), 1.0 if i == 0 else 0.0])
+                        px, py = nx, ny
+                return np.array(out, dtype=np.float32)
+
+            builder._run_pen = _fake_word
+            pages, _, _ = builder.build()
+            # Group strokes by their baseline max(y)
+            row_ys = sorted({round(max(p['y'] for p in s['points']), 0) for s in pages[0]['strokes']})
+            distinct_lines = []
+            for ry in row_ys:
+                if not distinct_lines or ry - distinct_lines[-1] > 14:
+                    distinct_lines.append(ry)
+            # With measured-width packing (including '(' ')' ':' symbols), the entire sentence fits on 1 line!
+            self.assertEqual(len(distinct_lines), 1)
+            line1_max_x = max(
+                p['x'] for s in pages[0]['strokes'] for p in s['points']
+                if abs(max(pt['y'] for pt in s['points']) - distinct_lines[0]) < 14
+            )
+            self.assertGreaterEqual(line1_max_x, 52.0 + 0.85 * 690.0)
+
+            # A longer sentence wraps strictly near the right margin (>= 88% of 690px)
+            long_sentence = sentence + ' Therefore the total number of distinct ways equals the sum of both previous values.'
+            long_spec = page_spec({'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': long_sentence}]})
+            blong = Builder(store, profile, long_spec, seed=5)
+            blong.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            blong._run_pen = _fake_word
+            lpages, _, _ = blong.build()
+            lrows = sorted({round(max(p['y'] for p in s['points']), 0) for s in lpages[0]['strokes']})
+            llines = []
+            for ry in lrows:
+                if not llines or ry - llines[-1] > 14:
+                    llines.append(ry)
+            self.assertGreaterEqual(len(llines), 2)
+            long_line1_max_x = max(
+                p['x'] for s in lpages[0]['strokes'] for p in s['points']
+                if abs(max(pt['y'] for pt in s['points']) - llines[0]) < 14
+            )
+            self.assertGreaterEqual(long_line1_max_x, 52.0 + 0.88 * 690.0)
+
+            # Divided 2-column page (left & right group) still wraps inside each column with zero overlap
+            div_spec = page_spec({
+                'paper': {'style': 'lined', 'spacing': 24},
+                'blocks': [
+                    {'kind': 'text', 'text': 'Left column text wraps cleanly inside the left half of the page.', 'layout': {'group': 'split'}},
+                    {'kind': 'text', 'text': 'Right column text wraps cleanly inside the right half of the page.', 'layout': {'group': 'split'}},
+                ],
+            })
+            b2 = Builder(store, profile, div_spec, seed=6)
+            b2.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            b2._run_pen = _fake_word
+            dpages, dmap, _ = b2.build()
+            self.assertLessEqual(dmap[0]['layoutStart']['x'] + dmap[0]['layoutStart']['width'], dmap[1]['layoutStart']['x'])
+            left_ids = set(dmap[0]['strokeIds'])
+            right_ids = set(dmap[1]['strokeIds'])
+            left_max_x = max(p['x'] for s in dpages[0]['strokes'] if s['id'] in left_ids for p in s['points'])
+            right_min_x = min(p['x'] for s in dpages[0]['strokes'] if s['id'] in right_ids for p in s['points'])
+            self.assertLess(left_max_x, right_min_x)
 
 
 if __name__ == '__main__':

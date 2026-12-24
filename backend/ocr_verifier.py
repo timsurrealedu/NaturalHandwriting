@@ -50,6 +50,42 @@ def _is_mixed_alnum(s: str) -> bool:
     return len(s) >= 2 and any(c.isalpha() for c in s) and any(c.isdigit() for c in s)
 
 
+def is_all_caps_word(text: str) -> bool:
+    """Return True for single-token all-uppercase words of 2+ letters without digits."""
+    s = (text or '').strip()
+    alphas = [c for c in s if c.isalpha()]
+    return (' ' not in s) and len(alphas) >= 2 and all(c.isupper() for c in alphas) and not any(c.isdigit() for c in s)
+
+
+def _cluster_min_dist2(c1: dict, c2: dict, positions) -> float:
+    """Minimum squared 2D Euclidean distance between any points in two stroke clusters."""
+    best = float('inf')
+    for i in c1['indices']:
+        s1 = positions[i]
+        for j in c2['indices']:
+            s2 = positions[j]
+            for ax, ay in s1:
+                for bx, by in s2:
+                    dx = ax - bx
+                    dy = ay - by
+                    d2 = dx * dx + dy * dy
+                    if d2 < best:
+                        best = d2
+    return best
+
+
+def _clusters_touch(c1: dict, c2: dict, positions, tol: float) -> bool:
+    """Return True if two stroke clusters come within `tol` in 2D Euclidean distance."""
+    c1_lo = c1['body_miny'] if 'body_miny' in c1 else c1['miny']
+    c1_hi = c1['body_maxy'] if 'body_maxy' in c1 else c1['maxy']
+    c2_lo = c2['body_miny'] if 'body_miny' in c2 else c2['miny']
+    c2_hi = c2['body_maxy'] if 'body_maxy' in c2 else c2['maxy']
+    if (c1['maxx'] + tol < c2['minx'] or c2['maxx'] + tol < c1['minx']
+            or c1_hi + tol < c2_lo or c2_hi + tol < c1_lo):
+        return False
+    return _cluster_min_dist2(c1, c2, positions) <= tol * tol
+
+
 def _alnum_equiv(a: str, b: str) -> bool:
     return ({a, b} <= {'1', 'I', 'l', 'i'}) or ({a, b} <= {'0', 'O', 'o'})
 
@@ -74,9 +110,13 @@ def match_target(pred: str, target: str, mean_conf: float, min_conf: float) -> t
     else:
         mean_thresh, min_thresh = 0.78, 0.56
     is_numeric = any(c.isdigit() for c in target_clean) and all(c in '0123456789.-,' for c in target_clean)
+    is_caps = is_all_caps_word(target_clean)
     if is_numeric and len(target_clean) >= 2:
         mean_thresh = max(mean_thresh, 0.82)
         min_thresh = max(min_thresh, 0.68)
+    elif is_caps:
+        mean_thresh = max(mean_thresh, 0.82)
+        min_thresh = max(min_thresh, 0.60)
 
     if pred_clean == target_clean:
         passed = (mean_conf >= mean_thresh) and (min_conf >= min_thresh)
@@ -92,7 +132,8 @@ def match_target(pred: str, target: str, mean_conf: float, min_conf: float) -> t
                 continue
             if not t_ch.isalpha() or t_ch.lower() not in _AMBIGUOUS_CASE_CHARS:
                 return False, False, sim
-        passed = (mean_conf >= mean_thresh + 0.04) and (min_conf >= min_thresh + 0.05)
+        m_add, mn_add = (0.06, 0.08) if is_caps else (0.04, 0.05)
+        passed = (mean_conf >= mean_thresh + m_add) and (min_conf >= min_thresh + mn_add)
         return passed, False, sim
 
     if not _is_mixed_alnum(target_clean):
@@ -911,6 +952,118 @@ def stroke_neatness_score(rows, target: str) -> float:
             if upper_xs and bot_xs and min(bot_xs) < min(upper_xs) - 0.18 * q_w:
                 word_pen += 1.8
 
+    # All-caps geometry gate: uniform cap height, level baseline/top-line, anti-collision, and aspect ratio.
+    is_caps_tgt = not is_numeric and is_all_caps_word(target)
+    if is_caps_tgt:
+        alphas_cap = [c for c in target if c.isalpha()]
+        cap_body = [
+            m for m in meta
+            if m['h'] >= 0.28 * core_h
+            and not (m['h'] < 0.26 * core_h and m['w'] > 1.65 * max(m['h'], 0.02))
+        ]
+        cap_cl = []
+        for m in sorted(cap_body, key=lambda item: item['minx']):
+            if not cap_cl:
+                cap_cl.append({'indices': [m['idx']], 'minx': m['minx'], 'maxx': m['maxx'], 'miny': m['miny'], 'maxy': m['maxy'], 'w': max(0.05, m['w'])})
+            else:
+                prev = cap_cl[-1]
+                overlap = min(prev['maxx'], m['maxx']) - max(prev['minx'], m['minx'])
+                contained = (m['minx'] >= prev['minx'] - 0.02 * core_h and m['maxx'] <= prev['maxx'] + 0.02 * core_h)
+                if contained or overlap >= 0.30 * min(prev['w'], max(0.05, m['w'])):
+                    prev['indices'].append(m['idx'])
+                    prev['minx'] = min(prev['minx'], m['minx'])
+                    prev['maxx'] = max(prev['maxx'], m['maxx'])
+                    prev['miny'] = min(prev['miny'], m['miny'])
+                    prev['maxy'] = max(prev['maxy'], m['maxy'])
+                    prev['w'] = max(0.05, prev['maxx'] - prev['minx'])
+                else:
+                    cap_cl.append({'indices': [m['idx']], 'minx': m['minx'], 'maxx': m['maxx'], 'miny': m['miny'], 'maxy': m['maxy'], 'w': max(0.05, m['w'])})
+        if cap_cl:
+            attached_cap = {idx_s for cl in cap_cl for idx_s in cl['indices']}
+            cap_bars = [
+                m for m in meta
+                if m['idx'] not in attached_cap
+                and m['h'] < 0.30 * core_h and m['w'] >= 0.20 * core_h and m['w'] > 1.45 * max(m['h'], 0.02)
+            ]
+            for bm in cap_bars:
+                ym_b = 0.5 * (bm['miny'] + bm['maxy'])
+                for k in range(len(cap_cl) - 1):
+                    c1, c2 = cap_cl[k], cap_cl[k + 1]
+                    if c1['w'] < 0.45 * core_h and c2['w'] < 0.45 * core_h and (c2['minx'] - c1['maxx']) < 0.75 * core_h:
+                        sy_lo, sy_hi = min(c1['miny'], c2['miny']), max(c1['maxy'], c2['maxy'])
+                        sh_sp = max(1.0, sy_hi - sy_lo)
+                        if (bm['minx'] <= c1['maxx'] + 0.18 * core_h and bm['maxx'] >= c2['minx'] - 0.18 * core_h
+                                and sy_lo + 0.20 * sh_sp <= ym_b <= sy_lo + 0.80 * sh_sp):
+                            c1['indices'].extend(c2['indices'])
+                            c1['indices'].append(bm['idx'])
+                            c1['miny'], c1['maxy'] = sy_lo, sy_hi
+                            c1['minx'] = min(c1['minx'], c2['minx'], bm['minx'])
+                            c1['maxx'] = max(c1['maxx'], c2['maxx'], bm['maxx'])
+                            c1['w'] = max(0.05, c1['maxx'] - c1['minx'])
+                            cap_cl.pop(k + 1)
+                            break
+            # Merge 2D-touching multi-stroke capitals (D, P, Y, B, R, K) before spacing/CV gates
+            k_m = 0
+            while k_m < len(cap_cl) - 1 and len(cap_cl) > len(alphas_cap):
+                if _clusters_touch(cap_cl[k_m], cap_cl[k_m + 1], positions, 0.22 * core_h):
+                    c1, c2 = cap_cl[k_m], cap_cl[k_m + 1]
+                    c1['indices'].extend(c2['indices'])
+                    c1['miny'] = min(c1['miny'], c2['miny'])
+                    c1['maxy'] = max(c1['maxy'], c2['maxy'])
+                    c1['minx'] = min(c1['minx'], c2['minx'])
+                    c1['maxx'] = max(c1['maxx'], c2['maxx'])
+                    c1['w'] = max(0.05, c1['maxx'] - c1['minx'])
+                    cap_cl.pop(k_m + 1)
+                else:
+                    k_m += 1
+            while len(cap_cl) > len(alphas_cap) and len(cap_cl) >= 2:
+                best_k = min(
+                    range(len(cap_cl) - 1),
+                    key=lambda k: (
+                        _cluster_min_dist2(cap_cl[k], cap_cl[k + 1], positions),
+                        max(0.0, cap_cl[k + 1]['minx'] - cap_cl[k]['maxx']),
+                    ),
+                )
+                c1, c2 = cap_cl[best_k], cap_cl[best_k + 1]
+                c1['indices'].extend(c2['indices'])
+                c1['miny'] = min(c1['miny'], c2['miny'])
+                c1['maxy'] = max(c1['maxy'], c2['maxy'])
+                c1['minx'] = min(c1['minx'], c2['minx'])
+                c1['maxx'] = max(c1['maxx'], c2['maxx'])
+                c1['w'] = max(0.05, c1['maxx'] - c1['minx'])
+                cap_cl.pop(best_k + 1)
+            for a, b in zip(cap_cl, cap_cl[1:]):
+                gap_c = (b['minx'] - a['maxx']) / core_h
+                if gap_c < 0.08:
+                    word_pen += (0.09 - gap_c) * 6.0
+            wide_lim = (1.35 if any(c in 'MW' for c in target) else 1.05) * core_h
+            if len(cap_cl) < len(alphas_cap) and any(c['w'] > wide_lim for c in cap_cl):
+                word_pen += 1.5 * (len(alphas_cap) - len(cap_cl))
+            if len(cap_cl) >= 2:
+                cap_hs = [max(0.1, c['maxy'] - c['miny']) for c in cap_cl]
+                med_ch = statistics.median(cap_hs)
+                if med_ch > 0.5:
+                    cv_c = statistics.stdev(cap_hs) / med_ch
+                    mm_c = max(cap_hs) / max(0.1, min(cap_hs))
+                    if cv_c > 0.17:
+                        word_pen += (cv_c - 0.17) * 5.0
+                    if mm_c > 1.42:
+                        word_pen += (mm_c - 1.42) * 2.2
+                    # Level baseline & top cap-line (excluding J if present)
+                    base_cls = cap_cl
+                    if 'J' in target and len(cap_cl) > target.count('J'):
+                        base_cls = sorted(cap_cl, key=lambda c: c['maxy'])[:-target.count('J')]
+                    med_bot_c = statistics.median(c['maxy'] for c in base_cls)
+                    med_top_c = statistics.median(c['miny'] for c in base_cls)
+                    for c in base_cls:
+                        if abs(c['maxy'] - med_bot_c) > 0.14 * med_ch:
+                            word_pen += (abs(c['maxy'] - med_bot_c) / med_ch - 0.14) * 3.0
+                        if abs(c['miny'] - med_top_c) > 0.18 * med_ch:
+                            word_pen += (abs(c['miny'] - med_top_c) / med_ch - 0.18) * 2.5
+        cap_eff = sum(0.55 if c == 'I' else (1.28 if c in 'MW' else 1.12) for c in target)
+        if cap_eff > 0.5 and (raw_w / core_h) < 0.45 * cap_eff:
+            word_pen += (0.45 * cap_eff - (raw_w / core_h)) * 1.4
+
     # Dotless y-like 'j' guard (each 'j' in a single word must have a dot above its slot)
     if not is_numeric and ' ' not in target and 'j' in target:
         x_tops_j = [m['miny'] for m in base_cands if 0.25 * core_h <= m['h'] <= 0.72 * core_h]
@@ -1141,14 +1294,17 @@ class WordVerifier:
             return results
 
         is_num_tgt = any(c.isdigit() for c in tgt_str) and all(c in '0123456789.-,' for c in tgt_str)
+        is_caps_tgt = not is_num_tgt and is_all_caps_word(tgt_str)
         is_short_sym_tgt = (
             not is_num_tgt
+            and not is_caps_tgt
             and ' ' not in tgt_str
             and 2 <= len(tgt_str) <= 4
             and any(c.isdigit() or c.isupper() for c in tgt_str)
         )
         clean_floor = -0.60 if (
             (is_num_tgt and len(tgt_str) >= 2)
+            or is_caps_tgt
             or is_short_sym_tgt
             or (len(tgt_str) == 1 and tgt_str.isalnum())
         ) else -0.85
@@ -1174,11 +1330,11 @@ class WordVerifier:
             if passed and (
                 len(tgt_str) >= 3
                 or (len(tgt_str) == 1 and tgt_str.isalnum())
-                or (len(tgt_str) == 2 and (is_num_tgt or is_short_sym_tgt))
+                or (len(tgt_str) == 2 and (is_num_tgt or is_caps_tgt or is_short_sym_tgt))
             ):
                 ar_pass_positions.append((pos_i, idx))
 
-        # Run fast non-AR check on AR-passing candidates (>= 3 chars, 2-char num/sym, or single alnum) to prevent LM hallucination
+        # Run fast non-AR check on AR-passing candidates (>= 3 chars, 2-char num/caps/sym, or single alnum) to prevent LM hallucination
         if ar_pass_positions and inner is not None and hasattr(inner, 'decode_ar'):
             sub_batch = self.torch.stack([tensors[p] for p, _ in ar_pass_positions], dim=0).to(device)
             try:
@@ -1191,7 +1347,9 @@ class WordVerifier:
                 inner.decode_ar = True
                 inner.refine_iters = 1
             tgt_low = tgt_str.lower()
-            if len(tgt_low) <= 2:
+            if is_caps_tgt:
+                nar_thresh = 0.99 if len(tgt_low) <= 4 else 0.90
+            elif len(tgt_low) <= 2:
                 nar_thresh = 0.99
             elif is_num_tgt:
                 nar_thresh = 0.90
@@ -1211,7 +1369,10 @@ class WordVerifier:
                 results[orig_idx]['nar_sim'] = nar_sim
                 nar_fail = (nar_sim < nar_thresh)
                 if not is_num_tgt:
-                    if 4 <= len(tgt_low) <= 6 and len(np_clean) != len(tgt_low):
+                    if is_caps_tgt:
+                        if len(np_clean) != len(tgt_low):
+                            nar_fail = True
+                    elif 4 <= len(tgt_low) <= 6 and len(np_clean) != len(tgt_low):
                         nar_fail = True
                     elif len(tgt_low) >= 7 and abs(len(np_clean) - len(tgt_low)) > 1:
                         nar_fail = True
@@ -1230,6 +1391,11 @@ class WordVerifier:
                                 or (t_ch == 'a' and p_ch in ('c', 'u'))
                                 or (t_ch == 'o' and p_ch in ('c', 'u'))
                                 or (t_ch == 'x' and p_ch in ('-', '=', 'z', 'c', 's', 'v'))
+                                or (is_caps_tgt and (
+                                    (t_ch in ('u', 'y') and p_ch == '4')
+                                    or (t_ch == 's' and p_ch in ('5', '$'))
+                                    or (t_ch == 'b' and p_ch in ('8', '6'))
+                                ))
                             ):
                                 nar_fail = True
                                 break

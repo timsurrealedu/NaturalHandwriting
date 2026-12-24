@@ -1567,6 +1567,234 @@ class OcrAndAlignmentTests(unittest.TestCase):
             ])
         self.assertGreater(stroke_neatness_score(_jacobian(7.2), 'Jacobian'), stroke_neatness_score(_jacobian(5.0), 'Jacobian') + 1.0)
 
+    def test_all_caps_hardening_splits_ocr_neatness_step_budget_and_alignment(self):
+        import json
+        import statistics
+        from types import SimpleNamespace
+        from backend.ocr_verifier import _cluster_min_dist2, is_all_caps_word
+
+        # 1. Classification
+        self.assertTrue(is_all_caps_word('MAX'))
+        self.assertTrue(is_all_caps_word('SUBARRAY'))
+        self.assertTrue(is_all_caps_word('DP'))
+        self.assertFalse(is_all_caps_word('Max'))
+        self.assertFalse(is_all_caps_word('A1'))
+        self.assertFalse(is_all_caps_word('MAX PRODUCT'))
+
+        # 2. Delimiter splitting preserves negative numbers
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'CapsPen')
+            pdir = store.root / 'profiles' / profile['id']
+            for ch in ('-', '(', ')', '[', ']', ',', '?', '"', "'"):
+                rid = f'sym_{ord(ch)}'
+                (pdir / rid).mkdir(parents=True, exist_ok=True)
+                (pdir / rid / 'strokes.json').write_text(
+                    json.dumps([[{'x': 0.0, 'y': 0.0, 'p': 0.5, 't': 0.0}, {'x': 2.0, 'y': 2.0, 'p': 0.5, 't': 8.0}]]),
+                    encoding='utf-8',
+                )
+                profile.setdefault('symbols', {})[ch] = [rid]
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'MAX'}]})
+            builder = Builder(store, profile, spec, seed=3)
+            builder.rng = random.Random(3)
+            self.assertEqual(
+                builder._split_word_punct_pieces('MAX-PRODUCT-SUBARRAY(A,'),
+                ([], ['MAX', '-', 'PRODUCT', '-', 'SUBARRAY', '(', 'A'], [',']),
+            )
+            self.assertEqual(
+                builder._split_word_punct_pieces('i-1,'),
+                ([], ['i', '-', '1'], [',']),
+            )
+            self.assertEqual(
+                builder._split_word_punct_pieces('-9,04?"'),
+                ([], ['-9', ',', '04'], ['?', '"']),
+            )
+            self.assertEqual(
+                builder._split_word_punct_pieces('dp[i-1]'),
+                ([], ['dp', '[', 'i', '-', '1'], [']']),
+            )
+
+        # 3. Step budget & _estimate_xh on all-caps
+        self.assertGreater(
+            PersonalStrokePen._word_step_length('PRODUCT'),
+            PersonalStrokePen._word_step_length('product'),
+        )
+        cap_pos = [
+            [(0.0, 0.0), (0.0, 6.0)], [(2.0, 0.0), (2.0, 6.0)], [(0.0, 3.0), (2.0, 3.0)],  # H (short crossbar!)
+            [(3.0, 0.0), (3.0, 6.0), (5.0, 6.0)],  # L
+        ]
+        self.assertAlmostEqual(PersonalStrokePen._estimate_xh(cap_pos, 'HL'), 6.0, delta=0.5)
+
+        # 4. Strict all-caps OCR matching & Non-AR rejection
+        self.assertFalse(match_target('MAX', 'MAX', 0.79, 0.75)[0])
+        self.assertTrue(match_target('MAX', 'MAX', 0.85, 0.70)[0])
+
+        # 5. Neatness rewards uniform spaced all-caps over crushed/uneven all-caps
+        clean_caps = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 6.0), (2.0, 0.0), (2.0, 6.0)],           # N
+            [(3.5, 6.0), (4.5, 0.0), (5.5, 6.0)], [(3.8, 3.5), (5.2, 3.5)],  # A
+            [(7.0, 0.0), (7.0, 6.0), (9.0, 6.0), (9.0, 0.0), (7.0, 0.0)],    # O
+        ])
+        crushed_uneven = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 6.0), (2.0, 0.0), (2.0, 6.0)],           # N (tall=6)
+            [(2.1, 3.0), (2.8, 6.0), (3.5, 3.0)],                       # cramped tiny letter (h=3)
+            [(3.6, 1.0), (3.6, 8.5), (5.0, 8.5), (5.0, 1.0), (3.6, 1.0)],    # sunken oversized (h=7.5)
+        ])
+        self.assertGreater(stroke_neatness_score(clean_caps, 'NAO'), stroke_neatness_score(crushed_uneven, 'NAO') + 1.5)
+
+        # 6. _neural_aligned harmonizes heights, levels baselines, and enforces open spacing on 'DP' and 'MAX'
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'CapsAlign')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'DP MAX'}]})
+            b = Builder(store, profile, spec, seed=4)
+            b.rng = random.Random(4)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            dp_raw = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 6.0), (2.0, 6.0), (2.0, 0.0), (0.0, 0.0)],  # D (h=6, bot=6)
+                [(2.1, 3.0), (2.1, 7.2), (3.5, 7.2), (3.5, 3.0), (2.1, 3.0)],  # P (crushed gap=0.1, h=4.2, sunken bot=7.2)
+            ])
+            b._run_pen = lambda content, seed, cb: dp_raw
+            out_dp, _, _ = b._neural_aligned('DP', 18.0)
+            h0 = max(p[1] for p in out_dp[0]) - min(p[1] for p in out_dp[0])
+            h1 = max(p[1] for p in out_dp[1]) - min(p[1] for p in out_dp[1])
+            b0 = max(p[1] for p in out_dp[0])
+            b1 = max(p[1] for p in out_dp[1])
+            gap = min(p[0] for p in out_dp[1]) - max(p[0] for p in out_dp[0])
+            self.assertLess(abs(h0 - h1) / max(h0, h1), 0.16)
+            self.assertLess(abs(b0 - b1), 1.5)
+            self.assertGreater(gap, 1.0)
+
+        # 7. 2-stroke DP, 2-stroke AY (touching capitals), and heading descender clamp on lined paper
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Caps2Stroke')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'DP AY'}]})
+            b = Builder(store, profile, spec, seed=5)
+            b.rng = random.Random(5)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+
+            # 2-stroke D + 2-stroke P
+            dp2_raw = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 6.0)],
+                [(0.0, 0.0), (2.2, 1.5), (2.2, 4.5), (0.0, 6.0)],
+                [(3.2, 0.0), (3.2, 6.0)],
+                [(3.5, 0.2), (5.4, 0.6), (5.4, 2.8), (3.4, 3.0)],
+            ])
+            b._run_pen = lambda content, seed, cb: dp2_raw
+            out_dp2, _, _ = b._neural_aligned('DP', 18.0)
+            d_stem_maxx = max(p[0] for p in out_dp2[0])
+            d_belly_minx = min(p[0] for p in out_dp2[1])
+            p_stem_maxx = max(p[0] for p in out_dp2[2])
+            p_stem_miny = min(p[1] for p in out_dp2[2])
+            p_stem_maxy = max(p[1] for p in out_dp2[2])
+            p_bowl_minx = min(p[0] for p in out_dp2[3])
+            p_bowl_maxy = max(p[1] for p in out_dp2[3])
+            self.assertLessEqual(d_belly_minx, d_stem_maxx + 1.0)
+            self.assertLessEqual(p_bowl_minx, p_stem_maxx + 1.0)
+            self.assertLess(p_bowl_maxy, p_stem_miny + 0.65 * (p_stem_maxy - p_stem_miny))
+            self.assertGreater(min(p[0] for p in out_dp2[2]) - max(p[0] for p in out_dp2[1]), 0.8)
+
+            # 2-stroke A + 2-stroke Y (left arm touches right diagonal stem)
+            ay_raw = _strokes_to_deltas([
+                [(0.0, 6.0), (1.2, 0.0), (2.4, 6.0)],
+                [(0.4, 3.6), (2.0, 3.6)],
+                [(3.6, 0.0), (4.8, 3.0)],
+                [(6.0, 0.0), (4.8, 3.0), (4.4, 6.0)],
+            ])
+            b._run_pen = lambda content, seed, cb: ay_raw
+            out_ay, _, ay_bl = b._neural_aligned('AY', 18.0)
+            y_left_maxy = max(p[1] for p in out_ay[2])
+            y_h = max(p[1] for p in out_ay[3]) - min(p[1] for p in out_ay[3])
+            self.assertLess(y_left_maxy, ay_bl - 0.30 * y_h)
+            self.assertLessEqual(_cluster_min_dist2({'indices': [2]}, {'indices': [3]}, out_ay), 1.5 ** 2)
+
+            # Heading descender clamp on lined paper (row_spacing=24.0, height=26.1)
+            sub_raw = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 5.0), (1.4, 5.0)],
+                [(2.0, 2.0), (2.0, 5.0), (3.2, 5.0), (3.2, 2.0)],
+                [(3.8, 2.0), (4.4, 5.0), (5.0, 2.0), (4.2, 10.5)],  # deep 'y' descender
+            ])
+            b._run_pen = lambda content, seed, cb: sub_raw
+            out_sub, _, sub_bl = b._neural_aligned('Subarray', 26.1, row_spacing=24.0)
+            sub_maxy = max(p[1] for st in out_sub for p in st)
+            self.assertLessEqual(sub_maxy - sub_bl, 24.0 * 0.26 + 0.5)
+
+    def test_single_char_diagonal_X_is_not_sheared_by_slant_stabilizer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'DiagPen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'X'}]})
+            b = Builder(store, profile, spec, seed=1)
+            b.rng = random.Random(1)
+            # 8 segments per diagonal so len(stems) >= 6 would trigger global slant shear without the guard
+            slash = [(0.07 + (5.15 - 0.07) * i / 8.0, 5.21 + (1.24 - 5.21) * i / 8.0) for i in range(9)]
+            bslash = [(0.16 + (3.81 - 0.16) * i / 8.0, 0.98 + (6.40 - 0.98) * i / 8.0) for i in range(9)]
+            raw_x = _strokes_to_deltas([slash, bslash])
+            b._run_pen = lambda content, seed, cb: raw_x
+            out_x, _, _ = b._neural_aligned('X', 24.0)
+            s0, s1 = out_x[0], out_x[1]
+            slope0 = (s0[-1][0] - s0[0][0]) / (s0[-1][1] - s0[0][1])
+            slope1 = (s1[-1][0] - s1[0][0]) / (s1[-1][1] - s1[0][1])
+            self.assertGreaterEqual(slope0, -1.6)
+            self.assertLessEqual(slope0, -0.5)
+            self.assertGreaterEqual(slope1, 0.45)
+
+    def test_period_hardening_renders_compact_baseline_dot_even_with_noisy_personal_symbol(self):
+        import json
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'PeriodPen')
+            pdir = store.root / 'profiles' / profile['id']
+            # Deliberately register noisy L-hook '.' matching cw19_46_05 and a clean ')'
+            noisy_dot = [[
+                {'x': 0.52, 'y': 0.295, 'p': 0.5, 't': 0.0},
+                {'x': 0.08, 'y': 0.344, 'p': 0.5, 't': 8.0},
+                {'x': 0.0, 'y': 0.246, 'p': 0.5, 't': 16.0},
+                {'x': 0.014, 'y': 0.063, 'p': 0.5, 't': 24.0},
+            ]]
+            (pdir / 'dot_bad').mkdir(parents=True, exist_ok=True)
+            (pdir / 'dot_bad' / 'strokes.json').write_text(json.dumps(noisy_dot), encoding='utf-8')
+            (pdir / 'rparen').mkdir(parents=True, exist_ok=True)
+            (pdir / 'rparen' / 'strokes.json').write_text(
+                json.dumps([[{'x': 0.0, 'y': 0.0, 'p': 0.5, 't': 0.0}, {'x': 2.0, 'y': 5.0, 'p': 0.5, 't': 8.0}, {'x': 0.0, 'y': 10.0, 'p': 0.5, 't': 16.0}]]),
+                encoding='utf-8',
+            )
+            profile['symbols'] = {'.': ['dot_bad'], ')': ['rparen']}
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'step).'}]})
+            b = Builder(store, profile, spec, seed=3)
+            b.rng = random.Random(3)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            b._run_pen = lambda content, seed, cb: _strokes_to_deltas([[(0.2 + i * 1.5, 2.0), (0.2 + i * 1.5, 5.0)] for i in range(max(1, len(content)))])
+
+            self.assertEqual(b._split_word_punct_pieces('3.14'), ([], ['3.14'], []))
+            self.assertEqual(b._split_word_punct_pieces('step).'), ([], ['step'], [')', '.']))
+
+            def _assert_dot(stroke, bl_y):
+                xs = [p['x'] for p in stroke['points']]
+                ys = [p['y'] for p in stroke['points']]
+                w, h = max(xs) - min(xs), max(ys) - min(ys)
+                self.assertLessEqual(w, 3.5)
+                self.assertLessEqual(h, 3.5)
+                self.assertGreaterEqual(max(ys), bl_y - 3.0)
+                self.assertLessEqual(max(ys), bl_y + 1.5)
+                self.assertGreaterEqual(w / max(h, 1e-6), 0.5)
+                self.assertLessEqual(w / max(h, 1e-6), 2.0)
+
+            # 1. Standalone write_run('.', ...)
+            b.write_run('.', 100.0, 100.0, size=18.0, baseline_y=122.0)
+            _assert_dot(b.pages[0]['strokes'][-1], 122.0)
+
+            # 2. Trailing 'step).' via _emit_luhman_line
+            b.write_run('step).', 100.0, 100.0, size=18.0, baseline_y=122.0)
+            _assert_dot(b.pages[0]['strokes'][-1], 122.0)
+
+            # 3. Math glyph('.', ...) anchored near y + 0.76 * height
+            b.glyph('.', 100.0, 100.0, 6.0, 20.0)
+            _assert_dot(b.pages[0]['strokes'][-1], 115.2)
+
 
 if __name__ == '__main__':
     unittest.main()

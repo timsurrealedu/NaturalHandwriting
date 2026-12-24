@@ -16,7 +16,10 @@ from . import marks
 from .layout import (
     LayoutSlot,
     analyze_block,
+    block_item_number,
     diagram_bbox,
+    extract_item_number,
+    is_multiline_math,
     plan_bands,
     slot_for_profile,
     table_column_widths,
@@ -26,6 +29,7 @@ from .layout import (
     wrap_words_for_width,
 )
 from .neural import CHARS, EngineUnavailable, NeuralPen
+from .ocr_verifier import _cluster_min_dist2, _clusters_touch, is_all_caps_word
 from .personal_pen import PersonalStrokePen, has_personal_checkpoint, personal_checkpoint_path
 from .plots import plot_segments
 from .references import DEFAULT_DYNAMICS, DEFAULT_LAYOUT_STYLE, image_lines
@@ -168,11 +172,38 @@ class Builder:
         self.page['strokes'].append(stroke)
         self.clock=stroke['points'][-1]['t']+self.rng.uniform(65,140)
 
+    _INTERNAL_PUNCT = frozenset("',-()[]:;/+=")
+    _PUNCT_TABLE_CHARS = frozenset(',.!?:;"\'()[]-/+=')
+
+    def _period_dot_paths(self):
+        return [marks.sketchy_ellipse(0.5, 0.5, 0.34, 0.34, self.rng, overshoot=0.12, count=10)]
+
+    def _has_prose_sym(self, ch):
+        if ch == '.':
+            return True
+        return (marks.personal_paths(self.store, self.profile, ch, self.rng) is not None
+                or (ch not in CHARS and marks.symbol_paths(ch) is not None))
+
+    def _prose_sym_paths(self, ch, pw, ph):
+        if ch == '.':
+            return self._period_dot_paths(), None
+        p = marks.personal_paths(self.store, self.profile, ch, self.rng, target_w=pw, target_h=ph)
+        if p is not None:
+            return p, None
+        s = marks.symbol_paths(ch)
+        if s is not None:
+            if ch not in CHARS:
+                warning = f'Provisional symbol: {ch}. Add your own example to refine its shape.'
+                if warning not in self.warnings:
+                    self.warnings.append(warning)
+            return s, min(0.45, self.style.get('variation', 0.65) * 0.72)
+        return None, None
+
     def _split_word_punct_pieces(self, word):
-        """Peel outer punctuation and split internal apostrophes when personal symbol paths exist."""
+        """Peel outer punctuation and split internal delimiters/apostrophes when symbol paths exist."""
         lead_set = '"\'(['
         trail_set = ',.!?:;"\')]'
-        has_sym = lambda ch: marks.personal_paths(self.store, self.profile, ch, self.rng) is not None
+        has_sym = self._has_prose_sym
         lead = []
         s = word
         while len(s) > 1 and s[0] in lead_set and has_sym(s[0]):
@@ -185,14 +216,23 @@ class Builder:
         trail.reverse()
         if not s:
             return [], [word], []
-        # Split internal contractions (don't -> ['don', "'", 't']) and internal commas (3,14 -> ['3', ',', '14'], x,y -> ['x', ',', 'y']).
+        # Split internal contractions (don't), commas (3,14, x,y), and delimiters (MAX-PRODUCT-SUBARRAY(A, i-1, dp[i-1]).
+        # Leading '-' at index 0 is never split, preserving negative numbers like -9,04.
+        delim_set = '-()[]:;/+='
         pieces = []
-        if ("'" in s and has_sym("'") and re.search(r"[A-Za-z0-9]'[A-Za-z0-9]", s)) or (',' in s and has_sym(',') and re.search(r'\S,\S', s)):
+        needs_split = (
+            ("'" in s and has_sym("'") and re.search(r"[A-Za-z0-9]'[A-Za-z0-9]", s))
+            or (',' in s and has_sym(',') and re.search(r'\S,\S', s))
+            or any(ch in s[1:-1] and has_sym(ch) for ch in delim_set)
+        )
+        if needs_split:
             cur = ''
             for ci, ch in enumerate(s):
-                is_int_apos = (ch == "'" and has_sym("'") and 0 < ci < len(s) - 1 and s[ci - 1].isalnum() and s[ci + 1].isalnum())
-                is_int_comma = (ch == ',' and has_sym(',') and 0 < ci < len(s) - 1 and not s[ci - 1].isspace() and not s[ci + 1].isspace())
-                if is_int_apos or is_int_comma:
+                is_mid = (0 < ci < len(s) - 1)
+                is_int_apos = (is_mid and ch == "'" and has_sym("'") and s[ci - 1].isalnum() and s[ci + 1].isalnum())
+                is_int_comma = (is_mid and ch == ',' and has_sym(',') and not s[ci - 1].isspace() and not s[ci + 1].isspace())
+                is_int_delim = (is_mid and ch in delim_set and has_sym(ch) and not s[ci - 1].isspace() and not s[ci + 1].isspace())
+                if is_int_apos or is_int_comma or is_int_delim:
                     if cur:
                         pieces.append(cur)
                         cur = ''
@@ -210,7 +250,7 @@ class Builder:
         """Return (width, height, dy_from_baseline, gap_before, gap_after) for peeled prose punctuation."""
         table = {
             ',': (0.20, 0.24, -0.11, 0.05, 0.04),
-            '.': (0.16, 0.16, -0.15, 0.10, 0.04),
+            '.': (0.13, 0.13, -0.14, 0.08, 0.04),
             '!': (0.20, 0.66, -0.68, 0.08, 0.05),
             '?': (0.36, 0.66, -0.68, 0.08, 0.05),
             ':': (0.18, 0.44, -0.48, 0.07, 0.05),
@@ -221,6 +261,10 @@ class Builder:
             ')': (0.26, 0.72, -0.66, 0.05, 0.06),
             '[': (0.26, 0.72, -0.66, 0.06, 0.05),
             ']': (0.26, 0.72, -0.66, 0.05, 0.06),
+            '-': (0.34, 0.16, -0.34, 0.06, 0.06),
+            '/': (0.30, 0.72, -0.68, 0.05, 0.05),
+            '+': (0.42, 0.42, -0.48, 0.08, 0.08),
+            '=': (0.44, 0.30, -0.42, 0.08, 0.08),
         }
         wf, hf, dyf, gb, ga = table.get(ch, (0.24, 0.30, -0.25, 0.05, 0.05))
         return size * wf, size * hf, size * dyf, size * gb, size * ga
@@ -278,7 +322,7 @@ class Builder:
         models_dir=self.store.root/'models'
         if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
             self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
-        if self.personal_pen is None or not getattr(self.personal_pen,'is_luhman',False):
+        if self.personal_pen is None or not getattr(self.personal_pen,'is_luhman',False) or not hasattr(self.personal_pen,'write_words_batch'):
             return
         pairs=[]
         chars_re=re.compile(r'['+re.escape(CHARS)+r']+')
@@ -289,7 +333,8 @@ class Builder:
                         continue
                     _,pieces,_=self._split_word_punct_pieces(word)
                     for piece in pieces:
-                        if piece not in ("'", ',') and 1<=len(piece)<=110:
+                        is_sym_piece=(len(piece)==1 and piece in self._INTERNAL_PUNCT and self._has_prose_sym(piece))
+                        if not is_sym_piece and 1<=len(piece)<=110 and all(c in CHARS for c in piece):
                             h=hashlib.sha256(f'{self.seed}:{self.block_index}:{occ_i}:{len(pairs)}:{piece}'.encode()).digest()
                             pairs.append((piece,int.from_bytes(h[:4],'big')))
         if len(pairs)<2:
@@ -457,9 +502,10 @@ class Builder:
             if any(abs(sh)>1e-6 for sh in shifts):
                 positions=[[(px,py+sh) for px,py in st] for st,sh in zip(positions,shifts)]
 
-        # Pass 2b: Intra-word horizontal gap compression (eliminates canyons like M asquerade; gentler on numbers)
+        # Pass 2b: Intra-word horizontal gap compression (eliminates canyons like M asquerade; gentler on numbers & all-caps)
         is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
-        is_short_sym=(not is_numeric and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
+        is_all_caps=is_single_word and not is_numeric and is_all_caps_word(content)
+        is_short_sym=(not is_numeric and not is_all_caps and ' ' not in content and len(content)<=4 and any(c.isdigit() or c.isupper() for c in content))
         if is_single_word and len(content)>=2 and len(positions)>=2:
             stroke_meta=_meta(positions)
             indexed=sorted(enumerate(stroke_meta),key=lambda t:t[1]['minx'])
@@ -474,8 +520,8 @@ class Builder:
                 comp_shift=[0.0]*len(positions)
                 cum_shift=0.0
                 prev_maxx=comps[0]['maxx']
-                gap_thresh_2b=(0.45 if is_numeric else 0.26)*core_h
-                gap_target_2b=(0.28 if is_numeric else 0.18)*core_h
+                gap_thresh_2b=(0.45 if is_numeric else (0.42 if is_all_caps else 0.26))*core_h
+                gap_target_2b=(0.28 if is_numeric else (0.25 if is_all_caps else 0.18))*core_h
                 for comp in comps[1:]:
                     gap_x=comp['minx']-prev_maxx
                     if gap_x>gap_thresh_2b:
@@ -519,20 +565,21 @@ class Builder:
                 leveled.append(nst)
             positions=leveled
 
-        # 3. Soft global slant stabilization on near-vertical stems
-        b_ref_post=statistics.median(max(p[1] for p in st) for st in positions)
-        stems=[]
-        for st in positions:
-            for a,b in zip(st,st[1:]):
-                dx,dy=b[0]-a[0],b[1]-a[1]
-                if abs(dy)>0.35 and abs(dx)<abs(dy)*0.9:
-                    stems.append(dx/dy)
-        if len(stems)>=6:
-            obs_slant=statistics.median(stems)
-            target_slant=-self.style.get('slant',0.0)
-            if abs(obs_slant-target_slant)>0.05:
-                corr=0.85*(obs_slant-target_slant)
-                positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
+        # 3. Soft global slant stabilization on near-vertical stems (skip single letters so diagonals like X/V/W/Y/Z aren't sheared)
+        if not (len(content.strip())==1 and content.strip().isalpha()):
+            b_ref_post=statistics.median(max(p[1] for p in st) for st in positions)
+            stems=[]
+            for st in positions:
+                for a,b in zip(st,st[1:]):
+                    dx,dy=b[0]-a[0],b[1]-a[1]
+                    if abs(dy)>0.35 and abs(dx)<abs(dy)*0.9:
+                        stems.append(dx/dy)
+            if len(stems)>=6:
+                obs_slant=statistics.median(stems)
+                target_slant=-self.style.get('slant',0.0)
+                if abs(obs_slant-target_slant)>0.05:
+                    corr=0.85*(obs_slant-target_slant)
+                    positions=[[(px-corr*(py-b_ref_post),py) for px,py in st] for st in positions]
 
         # Pass 2d: Per-digit vertical harmonization, flying top-bar clamp, soft slant damping & decimal dot snap
         if is_numeric and len(positions)>=1:
@@ -702,7 +749,7 @@ class Builder:
                                 positions[m['idx']]=[(px,py+dy_dot) for px,py in positions[m['idx']]]
 
         # Pass 2d-b: Enforce minimum inter-character and decimal-dot clearance for numeric & short symbol tokens
-        if (is_numeric or is_short_sym) and len(content)>=2 and len(positions)>=2:
+        if (is_numeric or (is_short_sym and not is_all_caps)) and len(content)>=2 and len(positions)>=2:
             pts_c=[p for st in positions for p in st]
             ys_c=sorted(p[1] for p in pts_c)
             core_c=max(1.0,ys_c[int(.85*(len(ys_c)-1))]-ys_c[int(.15*(len(ys_c)-1))])
@@ -812,8 +859,8 @@ class Builder:
                     if cum_dx>1e-6:
                         positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,cl_shift)]
 
-        # Pass 2e: Anti-crush letter clearance & floating-bar pull-down for multi-letter words
-        if is_single_word and not is_numeric and not is_short_sym and len(content)>=3 and len(positions)>=2:
+        # Pass 2e: Anti-crush letter clearance & floating-bar pull-down for multi-letter words & all-caps
+        if is_single_word and not is_numeric and (is_all_caps or (not is_short_sym and len(content)>=3)) and len(positions)>=2:
             pts_w=[p for st in positions for p in st]
             ys_w=sorted(p[1] for p in pts_w)
             core_w=max(1.0,ys_w[int(.85*(len(ys_w)-1))]-ys_w[int(.15*(len(ys_w)-1))])
@@ -935,6 +982,37 @@ class Builder:
                     host['maxx']=max(host['maxx'],m['maxx'])
                     host['w']=max(0.05,host['maxx']-host['minx'])
                 w_cl.sort(key=lambda cl:0.5*(cl['minx']+cl['maxx']))
+                if is_all_caps and len(w_cl)>=2:
+                    n_alpha_cap=len([c for c in content if c.isalpha()])
+                    k_m=0
+                    while k_m<len(w_cl)-1 and len(w_cl)>n_alpha_cap:
+                        if _clusters_touch(w_cl[k_m],w_cl[k_m+1],positions,0.22*core_w):
+                            c1,c2=w_cl[k_m],w_cl[k_m+1]
+                            c1['indices'].extend(c2['indices'])
+                            c1['body_miny']=min(c1['body_miny'],c2['body_miny'])
+                            c1['body_maxy']=max(c1['body_maxy'],c2['body_maxy'])
+                            c1['minx']=min(c1['minx'],c2['minx'])
+                            c1['maxx']=max(c1['maxx'],c2['maxx'])
+                            c1['w']=max(0.05,c1['maxx']-c1['minx'])
+                            w_cl.pop(k_m+1)
+                        else:
+                            k_m+=1
+                    while len(w_cl)>n_alpha_cap and len(w_cl)>=2:
+                        best_k=min(
+                            range(len(w_cl)-1),
+                            key=lambda k:(
+                                _cluster_min_dist2(w_cl[k],w_cl[k+1],positions),
+                                max(0.0,w_cl[k+1]['minx']-w_cl[k]['maxx']),
+                            ),
+                        )
+                        c1,c2=w_cl[best_k],w_cl[best_k+1]
+                        c1['indices'].extend(c2['indices'])
+                        c1['body_miny']=min(c1['body_miny'],c2['body_miny'])
+                        c1['body_maxy']=max(c1['body_maxy'],c2['body_maxy'])
+                        c1['minx']=min(c1['minx'],c2['minx'])
+                        c1['maxx']=max(c1['maxx'],c2['maxx'])
+                        c1['w']=max(0.05,c1['maxx']-c1['minx'])
+                        w_cl.pop(best_k+1)
                 # Deadband-preserving soft per-cluster x-height harmonization
                 def _cl_box(cl):
                     c_pts=[p for idx_s in cl['indices'] for p in positions[idx_s]]
@@ -1031,6 +1109,38 @@ class Builder:
                                     positions[idx_s]=[(c_xmid+(px-c_xmid)*sx_a,c_maxy+(py-c_maxy)*sy_a) for px,py in positions[idx_s]]
                                 nb=_cl_box(cl)
                                 cl['minx'],cl['maxx'],cl['body_miny'],cl['body_maxy'],cl['w']=nb[0],nb[1],nb[2],nb[3],max(0.05,nb[1]-nb[0])
+                elif is_all_caps and len(w_cl)>=2:
+                    cap_pairs=[(cl,_cl_box(cl)) for cl in w_cl]
+                    cap_hs=[b[4] for _,b in cap_pairs if b[4]>0.4]
+                    if cap_hs:
+                        med_cap_h=statistics.median(cap_hs)
+                        for cl,(_,_,_,c_maxy,c_h,c_xmid) in cap_pairs:
+                            if c_h<=0.4:
+                                continue
+                            if c_h<0.90*med_cap_h or c_h>1.10*med_cap_h:
+                                tgt_h=0.25*c_h+0.75*med_cap_h
+                                sy_c=max(0.76,min(1.35,tgt_h/c_h))
+                                sx_c=sy_c**0.50
+                                for idx_s in cl['indices']:
+                                    positions[idx_s]=[(c_xmid+(px-c_xmid)*sx_c,c_maxy+(py-c_maxy)*sy_c) for px,py in positions[idx_s]]
+                                nb=_cl_box(cl)
+                                cl['minx'],cl['maxx'],cl['body_miny'],cl['body_maxy'],cl['w']=nb[0],nb[1],nb[2],nb[3],max(0.05,nb[1]-nb[0])
+                        cap_pairs=[(cl,_cl_box(cl)) for cl in w_cl]
+                        base_cap_pairs=cap_pairs
+                        n_j=content.count('J')
+                        if n_j>0 and len(cap_pairs)>n_j:
+                            base_cap_pairs=sorted(cap_pairs,key=lambda item:item[1][3])[:-n_j]
+                        base_cap_ids={id(cl) for cl,_ in base_cap_pairs}
+                        med_bot_c=statistics.median(b[3] for _,b in base_cap_pairs)
+                        for cl,(_,_,_,c_maxy,c_h,_) in cap_pairs:
+                            if id(cl) not in base_cap_ids or c_h<0.32*core_w:
+                                continue
+                            if abs(c_maxy-med_bot_c)>0.06*core_w:
+                                dy_c=0.85*(med_bot_c-c_maxy)
+                                for idx_s in cl['indices']:
+                                    positions[idx_s]=[(px,py+dy_c) for px,py in positions[idx_s]]
+                                cl['body_miny']+=dy_c
+                                cl['body_maxy']+=dy_c
                 # Soft capital-height guard: run after body x-height harmonization so Q/caps scale cleanly vs true x-height
                 if content[0].isupper() and any(c in 'acemnorsuvwxz' for c in content[1:]) and len(w_cl)>=2:
                     cap_cl=w_cl[0]
@@ -1121,7 +1231,10 @@ class Builder:
                         gap_x=curr_cl['minx']-prev_cl['maxx']
                         is_after_cap=(cl_i==1 and has_cap_init)
                         has_narrow_stem=(prev_cl['w']<0.22*core_w or curr_cl['w']<0.22*core_w)
-                        if has_narrow_stem:
+                        if is_all_caps:
+                            min_gap=(0.10 if has_narrow_stem else 0.13)*core_w
+                            tgt_gap=(0.15 if has_narrow_stem else 0.19)*core_w
+                        elif has_narrow_stem:
                             min_gap=0.075*core_w
                             tgt_gap=0.115*core_w
                         else:
@@ -1177,6 +1290,26 @@ class Builder:
                     target_h_px=height*0.66
                 s_meas=target_h_px/raw_box_h
                 scale_y=max(0.65*s_fixed,min(1.85*s_fixed,s_meas))
+            elif is_all_caps:
+                by_x_p=sorted(post_non_tiny,key=lambda st:min(p[0] for p in st))
+                p_cls=[]
+                for st in by_x_p:
+                    sminx,smaxx=min(p[0] for p in st),max(p[0] for p in st)
+                    sminy,smaxy=min(p[1] for p in st),max(p[1] for p in st)
+                    if not p_cls:
+                        p_cls.append({'minx':sminx,'maxx':smaxx,'miny':sminy,'maxy':smaxy})
+                    else:
+                        prev_p=p_cls[-1]
+                        ov=min(prev_p['maxx'],smaxx)-max(prev_p['minx'],sminx)
+                        if ov>=0.30*min(max(0.05,prev_p['maxx']-prev_p['minx']),max(0.05,smaxx-sminx)):
+                            prev_p['minx']=min(prev_p['minx'],sminx); prev_p['maxx']=max(prev_p['maxx'],smaxx)
+                            prev_p['miny']=min(prev_p['miny'],sminy); prev_p['maxy']=max(prev_p['maxy'],smaxy)
+                        else:
+                            p_cls.append({'minx':sminx,'maxx':smaxx,'miny':sminy,'maxy':smaxy})
+                top_ref=stroke_tops[int(0.15*(len(stroke_tops)-1))]
+                med_cap_h_post=statistics.median(c['maxy']-c['miny'] for c in p_cls) if p_cls else max(1.0,true_baseline-top_ref)
+                s_meas=(height*0.62)/max(1.0,med_cap_h_post)
+                scale_y=max(0.72*s_fixed,min(1.38*s_fixed,0.75*s_meas+0.25*s_fixed))
             elif is_numeric or is_short_sym:
                 top_ref=statistics.median(stroke_tops) if is_numeric else stroke_tops[int(0.15*(len(stroke_tops)-1))]
                 body_h=max(1.0,true_baseline-top_ref)
@@ -1216,7 +1349,13 @@ class Builder:
                 positions=[[(px,(asc_thresh-(asc_thresh-py)*asc_ratio) if py<asc_thresh else py) for px,py in st] for st in positions]
                 miny=top_cap
 
-        max_desc_px=(eff_row*0.32) if eff_row is not None else (height*(0.44 if (is_single_char and ch_single in 'gjpqyJ') else 0.38))
+        if eff_row is not None:
+            max_desc_px=eff_row*(0.26 if getattr(self,'_in_single_line_math',False) else 0.32)
+        elif row_spacing and height>row_spacing*1.05:
+            # Heading 1 ruled line above body text: keep descenders (g/j/p/q/y) clear of next line's ascenders
+            max_desc_px=min(row_spacing*0.26,height*0.32)
+        else:
+            max_desc_px=height*(0.44 if (is_single_char and ch_single in 'gjpqyJ') else 0.38)
         if (maxy-true_baseline)*scale_y>max_desc_px and (maxy-true_baseline)>1e-6:
             max_desc=max_desc_px/scale_y
             ratio=max_desc/(maxy-true_baseline)
@@ -1226,6 +1365,22 @@ class Builder:
         is_numeric=any(c.isdigit() for c in content) and all(c in '0123456789.-,' for c in content)
         if is_single_char:
             scale_x=scale_y
+        elif is_all_caps:
+            scale_x=scale_y*1.16
+            eff_chars=sum(0.55 if c=='I' else (1.28 if c in 'MW' else 1.12) for c in content)
+            if raw_w>0.5 and eff_chars>0.5:
+                ideal_adv=eff_chars*height*0.48
+                cur_adv=raw_w*scale_x
+                lo_band,hi_band=0.88*ideal_adv,1.16*ideal_adv
+                if cur_adv<lo_band:
+                    target_adv=cur_adv+0.72*(lo_band-cur_adv)
+                    scale_x=max(0.92*scale_y,min(1.38*scale_y,target_adv/raw_w))
+                elif cur_adv>hi_band:
+                    target_adv=cur_adv-0.70*(cur_adv-hi_band)
+                    scale_x=max(0.92*scale_y,min(1.38*scale_y,target_adv/raw_w))
+            min_adv=eff_chars*height*0.44
+            if raw_w*scale_x<min_adv and raw_w>0.5:
+                scale_x=min(scale_y*1.38,min_adv/raw_w)
         else:
             scale_x=scale_y*(1.16 if is_numeric else 1.12)
             eff_chars=sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in content)
@@ -1254,14 +1409,32 @@ class Builder:
         paths,advance,_=self._neural_aligned(content,height)
         return paths,advance
 
-    def glyph(self,char,x,y,width,height):
+    @staticmethod
+    def _math_baseline_offset(tokens, height):
+        non_rule = [t for t in (tokens or []) if not t.get('rule') and t.get('height', 0) > 0]
+        if not non_rule:
+            return height * 0.76
+        max_h = max(t['height'] for t in non_rule)
+        med_h = statistics.median(t['height'] for t in non_rule)
+        main = [t for t in non_rule if t['height'] >= 0.72 * max_h and t['height'] <= 1.35 * max(med_h, 1.0)]
+        if not main:
+            main = [t for t in non_rule if t['height'] >= 0.72 * max_h] or non_rule
+        return float(statistics.median(t['y'] + t['height'] * 0.76 for t in main))
+
+    def glyph(self,char,x,y,width,height,row_spacing=None):
         super_map={'⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9','ⁿ':'n','⁻':'-','⁺':'+','ⁱ':'i'}
         sub_map={'₀':'0','₁':'1','₂':'2','₃':'3','₄':'4','₅':'5','₆':'6','₇':'7','₈':'8','₉':'9','ᵢ':'i','ⱼ':'j','ₓ':'x','ₙ':'n'}
         if char in super_map:
-            self.glyph(super_map[char],x,y-height*0.10,max(4.0,width*0.95),height*0.62)
+            self.glyph(super_map[char],x,y-height*0.10,max(4.0,width*0.95),height*0.62,row_spacing=row_spacing)
             return
         if char in sub_map:
-            self.glyph(sub_map[char],x,y+height*0.38,max(4.0,width*0.95),height*0.62)
+            self.glyph(sub_map[char],x,y+height*0.38,max(4.0,width*0.95),height*0.62,row_spacing=row_spacing)
+            return
+        if char == '.':
+            sh=height*0.13; sy=y+height*0.63; sw=min(width,height*0.13)
+            sx=x+0.5*(width-sw)
+            for path in self._period_dot_paths():
+                self.emit(path,sx,sy,sw,sh,variation=False)
             return
         tall_delim = char in ('(',')','[',']','{','}','|') and height > max(1.0, width) * 2.2
         personal_raw=None if tall_delim else marks.personal_paths(self.store,self.profile,char,self.rng)
@@ -1283,8 +1456,10 @@ class Builder:
                 sh=height*0.50; sy=y+height*0.28; sw=width
             elif char in ('γ','μ','ρ','φ','ϕ','η','ζ'):
                 sh=height*0.70; sy=y+height*0.28; sw=width
+            elif char in ('(',')','[',']','{','}'):
+                sh=height*0.72; sy=y+height*0.04; sw=width
             elif char in ('⇒','⇔','←','→','↔','≈','≤','≥','≠','≡','±','⊂','⊆','⊃','⊇','∈','∉','∧','∨','∩','∪','∴','∵','=','+','-','−','×'):
-                sh=height*0.58; sy=y+height*0.20; sw=width
+                sh=height*0.54; sy=y+height*0.16; sw=width
             else:
                 sh=height*0.80; sy=y+height*0.04; sw=width
             sx=x+0.5*(width-sw)
@@ -1292,7 +1467,7 @@ class Builder:
             for path in personal:self.emit(path,sx,sy,sw,sh,variation_override=None)
             return
         elif (not tall_delim) and char in CHARS and not char.isspace() and (char.isalnum() or marks.symbol_paths(char) is None):
-            paths,advance,ink_bl=self._neural_aligned(char,height)
+            paths,advance,ink_bl=self._neural_aligned(char,height,row_spacing=row_spacing)
             factor=min(1.0,(width*1.25)/max(advance,.01))
             paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=self.spec['paper']['style']!='lined',subtle=True)
             draw_x=x+max(0.0,0.5*(width-advance*factor))
@@ -1309,9 +1484,12 @@ class Builder:
             if char not in CHARS:
                 warning=f'Provisional symbol: {char}. Add your own example to refine its shape.'
                 if warning not in self.warnings:self.warnings.append(warning)
-        for path in paths:self.emit(path,x,y,width,height,variation_override=var_ovr)
+        if not tall_delim and char in '()[]{}':
+            for path in paths:self.emit(path,x,y+height*0.04,width,height*0.72,variation_override=var_ovr)
+        else:
+            for path in paths:self.emit(path,x,y,width,height,variation_override=var_ovr)
 
-    def _emit_math_tokens(self,tokens,base_x,y,scale,overshoot):
+    def _emit_math_tokens(self,tokens,base_x,y,scale,overshoot,row_spacing=None):
         consumed_rules=set()
         paired_rules={}
         for idx_s,tok in enumerate(tokens):
@@ -1359,10 +1537,115 @@ class Builder:
             else:
                 value=token['text'].strip()
                 if len(value)>=2 and all(c in CHARS and not c.isspace() for c in value):
-                    self.write_run(value,x,top,h,w,baseline_y=top+h*0.78,center=True)
+                    self.write_run(value,x,top,h,w,baseline_y=top+h*0.76,row_spacing=row_spacing,center=True)
                 else:
                     for index,char in enumerate(value):
-                        self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h)
+                        self.glyph(char,x+w*index/max(1,len(value)),top,w/max(1,len(value)),h,row_spacing=row_spacing)
+
+    def _body_line_step(self):
+        body_size=self.style.get('height',18)
+        is_lined=self.spec['paper']['style']=='lined'
+        rule=self.spec['paper']['spacing']
+        step=max(rule,body_size*(1.32 if is_lined else 1.48))
+        if is_lined or (self.spec['paper']['style']=='grid' and step<=28):
+            step=math.ceil(step/rule)*rule
+        return step
+
+    def _prepare_luhman_word(self,word,size,row_spacing,allow_tilt,variation):
+        bl_jit=(self.rng.uniform(-0.55,0.55)*variation if allow_tilt else 0.0)
+        lead_p,pieces,trail_p=self._split_word_punct_pieces(word)
+        piece_recs=[]
+        for piece in pieces:
+            is_sym_piece=(len(piece)==1 and piece in self._INTERNAL_PUNCT and self._has_prose_sym(piece))
+            if is_sym_piece or (len(piece)==1 and piece not in CHARS and self._has_prose_sym(piece)):
+                pw,ph,dy_bl,gb,ga=self._punct_metrics(piece,size)
+                p_paths,var_ovr=self._prose_sym_paths(piece,pw,ph)
+                piece_recs.append(('punct',piece,p_paths,(pw,ph,dy_bl,gb,ga,var_ovr),0.0))
+            else:
+                paths,advance,ink_bl=self._neural_aligned(piece,size,row_spacing=row_spacing)
+                paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt,subtle=True)
+                ren_xh=self._measure_paths_xh(paths,piece) if (len(piece)>=3 and any(c.islower() for c in piece) and all(c.isalpha() for c in piece)) else 0.0
+                piece_recs.append(('word',piece,paths,(advance,ink_bl),ren_xh))
+        tw=0.0
+        for ch in lead_p:
+            pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
+        for kind,_,_,meta_p,_ in piece_recs:
+            if kind=='punct':
+                pw,_,_,gb,ga=meta_p[:5]; tw+=gb+pw+ga
+            else:
+                tw+=meta_p[0]
+        for ch in trail_p:
+            pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
+        return (lead_p,piece_recs,trail_p,bl_jit,tw)
+
+    def _emit_luhman_line(self,word_items,gaps,x,target_bl,size,max_width):
+        sw=self.style.get('width',1.15)*max(0.78,min(1.15,(size/18.0)**0.55))
+        # Sentence-level alpha word x-height harmonization before width fitting
+        line_xhs=[xh for _,precs,_,_,_ in word_items for kind,_,_,_,xh in precs if kind=='word' and xh>1.0]
+        if len(line_xhs)>=2:
+            line_med_xh=statistics.median(line_xhs)
+            for _,precs,_,_,_ in word_items:
+                for pi,rec in enumerate(precs):
+                    kind,piece,paths,meta_p,ren_xh=rec
+                    if kind!='word' or ren_xh<=1.0:
+                        continue
+                    if ren_xh<0.88*line_med_xh or ren_xh>1.12*line_med_xh:
+                        w_sc=max(0.75,min(1.38,(0.20*ren_xh+0.80*line_med_xh)/ren_xh))
+                        adv_p,ibl_p=meta_p
+                        new_paths=[[(px*w_sc,py*w_sc) for px,py in st] for st in paths]
+                        precs[pi]=(kind,piece,new_paths,(adv_p*w_sc,ibl_p*w_sc),ren_xh*w_sc)
+        # Compute total line width including peeled punctuation & clearances
+        word_widths=[]
+        for lead_p,precs,trail_p,_,_ in word_items:
+            tw=0.0
+            for ch in lead_p:
+                pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
+            for kind,_,_,meta_p,_ in precs:
+                if kind=='punct':
+                    pw,_,_,gb,ga=meta_p[:5]; tw+=gb+pw+ga
+                else:
+                    tw+=meta_p[0]
+            for ch in trail_p:
+                pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
+            word_widths.append(tw)
+        total_w=sum(word_widths)+sum(gaps)
+        line_scale=min(1.0,max_width/max(total_w,.01)) if total_w>max_width else 1.0
+        cx=x
+        for idx_w,(lead_p,precs,trail_p,bl_jit,_) in enumerate(word_items):
+            word_bl=target_bl+bl_jit
+            for ch in lead_p:
+                pw,ph,dy_bl,gb,ga=self._punct_metrics(ch,size)
+                p_paths,var_ovr=self._prose_sym_paths(ch,pw,ph)
+                cx+=gb*line_scale
+                if p_paths:
+                    for path in p_paths:
+                        self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation=(ch!='.'),variation_override=var_ovr,stroke_width=sw)
+                cx+=(pw+ga)*line_scale
+            for kind,piece_txt,paths,meta_p,_ in precs:
+                if kind=='punct':
+                    pw,ph,dy_bl,gb,ga,var_ovr=meta_p
+                    cx+=gb*line_scale
+                    if paths:
+                        for path in paths:
+                            self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation=(piece_txt!='.'),variation_override=var_ovr,stroke_width=sw)
+                    cx+=(pw+ga)*line_scale
+                else:
+                    adv_p,ibl_p=meta_p
+                    draw_y=(word_bl-1.2)-ibl_p*line_scale
+                    for path in paths:
+                        self.emit(path,cx,draw_y,line_scale,line_scale,variation=False,stroke_width=sw)
+                    cx+=adv_p*line_scale
+            for ch in trail_p:
+                pw,ph,dy_bl,gb,ga=self._punct_metrics(ch,size)
+                p_paths,var_ovr=self._prose_sym_paths(ch,pw,ph)
+                cx+=gb*line_scale
+                if p_paths:
+                    for path in p_paths:
+                        self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation=(ch!='.'),variation_override=var_ovr,stroke_width=sw)
+                cx+=(pw+ga)*line_scale
+            if idx_w<len(gaps):
+                cx+=gaps[idx_w]*line_scale
+        return cx-x
 
     def write_run(self,content,x,y,size=18,max_width=690,baseline_y=None,row_spacing=None,center=False):
         if not content.strip():return 0.0
@@ -1378,10 +1661,25 @@ class Builder:
                 if len(part)>=3 and part.startswith('$') and part.endswith('$'):
                     measured=measure_latex(part[1:-1],base_size=size*1.05)
                     sc=min(1.0,rem_w/max(1.0,measured['width']))
-                    mh=measured['height']*sc
+                    inline_single=(row_spacing is not None and not is_multiline_math({'latex':part[1:-1],**measured}))
+                    if inline_single:
+                        raw_bl=self._math_baseline_offset(measured['tokens'],measured['height'])
+                        raw_desc=max(0.0,measured['height']-raw_bl)
+                        sc=min(sc,(row_spacing*0.76)/max(1.0,raw_bl))
+                        if raw_desc>1.0:
+                            sc=min(sc,(row_spacing*0.28)/raw_desc)
+                        top_y=cur_bl-raw_bl*sc
+                        prev_flag=getattr(self,'_in_single_line_math',False)
+                        self._in_single_line_math=True
+                        try:
+                            self._emit_math_tokens(measured['tokens'],x,top_y,sc,self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.4,row_spacing=row_spacing)
+                        finally:
+                            self._in_single_line_math=prev_flag
+                    else:
+                        mh=measured['height']*sc
+                        top_y=cur_bl-mh*0.62 if mh>size*1.4 else (cur_bl-mh*0.76)
+                        self._emit_math_tokens(measured['tokens'],x,top_y,sc,self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.4)
                     mw=measured['width']*sc
-                    top_y=cur_bl-mh*0.62 if mh>size*1.4 else (cur_bl-mh*0.76)
-                    self._emit_math_tokens(measured['tokens'],x,top_y,sc,self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.4)
                     adv=mw+size*0.10
                 elif part.strip():
                     lead_sp=len(part)-len(part.lstrip(' '))
@@ -1421,6 +1719,15 @@ class Builder:
                     rem_w=max(1.0,rem_w-adv)
                     idx=j
             return x-start_x
+        if len(content)==1 and content in self._PUNCT_TABLE_CHARS and self._has_prose_sym(content):
+            pw,ph,dy_bl,gb,ga=self._punct_metrics(content,size)
+            p_paths,var_ovr=self._prose_sym_paths(content,pw,ph)
+            target_bl=baseline_y if baseline_y is not None else (y+size*0.74)
+            sw=self.style.get('width',1.15)*max(0.78,min(1.15,(size/18.0)**0.55))
+            if p_paths:
+                for path in p_paths:
+                    self.emit(path,x+gb,(target_bl-1.2)+dy_bl,pw,ph,variation=(content!='.'),variation_override=var_ovr,stroke_width=sw)
+            return min(max_width,gb+pw+ga)
         personal=marks.personal_paths(self.store,self.profile,content,self.rng)
         if personal:
             w=min(max_width,size*len(content)*.55)
@@ -1439,91 +1746,9 @@ class Builder:
                 words=[w for w in content.split(' ') if w]
                 if len(words)>1 or any(self._split_word_punct_pieces(w)[0] or self._split_word_punct_pieces(w)[2] or len(self._split_word_punct_pieces(w)[1])>1 for w in words):
                     target_bl=baseline_y if baseline_y is not None else (y+size*.74)
-                    word_items=[]
-                    gaps=[]
-                    sw=self.style.get('width',1.15)*max(0.78,min(1.15,(size/18.0)**0.55))
-                    for idx_w,word in enumerate(words):
-                        word_bl=target_bl+(self.rng.uniform(-0.55,0.55)*variation if allow_tilt else 0.0)
-                        lead_p,pieces,trail_p=self._split_word_punct_pieces(word)
-                        piece_recs=[]
-                        for piece in pieces:
-                            if piece in ("'", ','):
-                                pw,ph,dy_bl,gb,ga=self._punct_metrics(piece,size)
-                                p_paths=marks.personal_paths(self.store,self.profile,piece,self.rng,target_w=pw,target_h=ph)
-                                piece_recs.append(('punct',piece,p_paths,(pw,ph,dy_bl,gb,ga),0.0))
-                            else:
-                                paths,advance,ink_bl=self._neural_aligned(piece,size,row_spacing=row_spacing)
-                                paths=marks.humanize_neural_paths(paths,self.rng,self.style,self.dynamics,allow_tilt=allow_tilt,subtle=True)
-                                ren_xh=self._measure_paths_xh(paths,piece) if (len(piece)>=3 and any(c.islower() for c in piece) and all(c.isalpha() for c in piece)) else 0.0
-                                piece_recs.append(('word',piece,paths,(advance,ink_bl),ren_xh))
-                        word_items.append((lead_p,piece_recs,trail_p,word_bl))
-                        if idx_w<len(words)-1:
-                            gaps.append(size*(.66+self.rng.uniform(-.04,.05)*variation))
-                    # Sentence-level alpha word x-height harmonization before width fitting
-                    line_xhs=[xh for _,precs,_,_ in word_items for kind,_,_,_,xh in precs if kind=='word' and xh>1.0]
-                    if len(line_xhs)>=2:
-                        line_med_xh=statistics.median(line_xhs)
-                        for _,precs,_,_ in word_items:
-                            for pi,rec in enumerate(precs):
-                                kind,piece,paths,meta_p,ren_xh=rec
-                                if kind!='word' or ren_xh<=1.0:
-                                    continue
-                                if ren_xh<0.88*line_med_xh or ren_xh>1.12*line_med_xh:
-                                    w_sc=max(0.75,min(1.38,(0.20*ren_xh+0.80*line_med_xh)/ren_xh))
-                                    adv_p,ibl_p=meta_p
-                                    new_paths=[[(px*w_sc,py*w_sc) for px,py in st] for st in paths]
-                                    precs[pi]=(kind,piece,new_paths,(adv_p*w_sc,ibl_p*w_sc),ren_xh*w_sc)
-                    # Compute total line width including peeled punctuation & clearances
-                    word_widths=[]
-                    for lead_p,precs,trail_p,_ in word_items:
-                        tw=0.0
-                        for ch in lead_p:
-                            pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
-                        for kind,_,paths,meta_p,_ in precs:
-                            if kind=='punct':
-                                pw,_,_,gb,ga=meta_p; tw+=gb+pw+ga
-                            else:
-                                tw+=meta_p[0]
-                        for ch in trail_p:
-                            pw,_,_,gb,ga=self._punct_metrics(ch,size); tw+=gb+pw+ga
-                        word_widths.append(tw)
-                    total_w=sum(word_widths)+sum(gaps)
-                    line_scale=min(1.0,max_width/max(total_w,.01)) if total_w>max_width else 1.0
-                    cx=x
-                    for idx_w,(lead_p,precs,trail_p,word_bl) in enumerate(word_items):
-                        for ch in lead_p:
-                            pw,ph,dy_bl,gb,ga=self._punct_metrics(ch,size)
-                            p_paths=marks.personal_paths(self.store,self.profile,ch,self.rng,target_w=pw,target_h=ph)
-                            cx+=gb*line_scale
-                            if p_paths:
-                                for path in p_paths:
-                                    self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation_override=None,stroke_width=sw)
-                            cx+=(pw+ga)*line_scale
-                        for kind,_,paths,meta_p,_ in precs:
-                            if kind=='punct':
-                                pw,ph,dy_bl,gb,ga=meta_p
-                                cx+=gb*line_scale
-                                if paths:
-                                    for path in paths:
-                                        self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation_override=None,stroke_width=sw)
-                                cx+=(pw+ga)*line_scale
-                            else:
-                                adv_p,ibl_p=meta_p
-                                draw_y=(word_bl-1.2)-ibl_p*line_scale
-                                for path in paths:
-                                    self.emit(path,cx,draw_y,line_scale,line_scale,variation=False,stroke_width=sw)
-                                cx+=adv_p*line_scale
-                        for ch in trail_p:
-                            pw,ph,dy_bl,gb,ga=self._punct_metrics(ch,size)
-                            p_paths=marks.personal_paths(self.store,self.profile,ch,self.rng,target_w=pw,target_h=ph)
-                            cx+=gb*line_scale
-                            if p_paths:
-                                for path in p_paths:
-                                    self.emit(path,cx,(word_bl-1.2)+dy_bl*line_scale,pw*line_scale,ph*line_scale,variation_override=None,stroke_width=sw)
-                            cx+=(pw+ga)*line_scale
-                        if idx_w<len(gaps):
-                            cx+=gaps[idx_w]*line_scale
-                    return cx-x
+                    word_items=[self._prepare_luhman_word(word,size,row_spacing,allow_tilt,variation) for word in words]
+                    gaps=[size*(.66+self.rng.uniform(-.04,.05)*variation) for _ in range(max(0,len(words)-1))]
+                    return self._emit_luhman_line(word_items,gaps,x,target_bl,size,max_width)
             # Balanced 16-24 char phrase windowing for base NeuralPen fallback
             if len(content)>26 and ' ' in content:
                 target_len=max(16,min(24,math.ceil(len(content)/max(2,round(len(content)/20)))))
@@ -1586,41 +1811,161 @@ class Builder:
         slot=slot or LayoutSlot(0,52.0,690.0)
         base_x=slot.x
         avail_w=slot.width
-        size=self.style.get('height',18)*(1.45 if block['kind']=='heading' else 1)
+        is_heading=(block['kind']=='heading')
+        size=self.style.get('height',18)*(1.45 if is_heading else 1)
         is_lined=self.spec['paper']['style']=='lined'
-        spacing=max(self.spec['paper']['spacing'],size*(1.32 if is_lined else 1.48))
+        rule=self.spec['paper']['spacing']
+        body_step=self._body_line_step()
+        spacing=max(rule,size*(1.32 if is_lined else 1.48))
         if is_lined:
-            rule=self.spec['paper']['spacing']
             self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
             spacing=math.ceil(spacing/rule)*rule
         elif self.spec['paper']['style']=='grid' and spacing<=28:
-            rule=self.spec['paper']['spacing']
             spacing=math.ceil(spacing/rule)*rule
-        limit=min(85,max(10,int((avail_w-12.0)/(size*.64))))
+        heading_end_step=body_step if is_lined else max(body_step,size*1.15)
         use_jit=(not is_lined) and avail_w>=500.0
-        margin_jit=self.layout_style.get('margin_jitter',4.0)*self.style.get('variation',.65) if use_jit else 0.0
-        line_jit=0.0 if is_lined else self.layout_style.get('line_spacing_jitter',2.0)*self.style.get('variation',.65)
+        variation=self.style.get('variation',.65)
+        margin_jit=self.layout_style.get('margin_jitter',4.0)*variation if use_jit else 0.0
+        line_jit=0.0 if is_lined else self.layout_style.get('line_spacing_jitter',2.0)*variation
+        line_avail_w=max(40.0,avail_w-(margin_jit if use_jit else 0.0))
+        row_sp=rule if self.spec['paper']['style'] in ('lined','grid') else None
+        allow_tilt=not is_lined
         self._prefetch_luhman_words([block['text']])
-        for paragraph in block['text'].split('\n'):
-            if not paragraph:
-                self.y+=spacing;continue
-            lines=wrap_words_for_width(paragraph,max(40.0,avail_w-12.0),size,char_factor=0.54)
-            for content in lines:
-                self.check();self.ensure_space(spacing)
-                indent=len(content)-len(content.lstrip(' '))
-                dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
-                dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
-                start_x=max(24.0,base_x+dx+indent*size*.55)
-                target_bl=self.y if is_lined else (self.y-size*.15+dy)
-                row_sp=self.spec['paper']['spacing'] if self.spec['paper']['style'] in ('lined','grid') else None
-                self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40,avail_w-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
-                self.y+=spacing+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
-        if block['kind']=='heading':
-            self.y+=6
+        use_luhman=(self.personal_pen is not None and getattr(self.personal_pen,'is_luhman',False))
+
+        raw_paras=block['text'].split('\n')
+        active_num=getattr(self,'_active_item_num',None)
+        if active_num is None:
+            for rp in raw_paras:
+                if rp.strip():
+                    active_num=extract_item_number(rp)
+                    break
+
+        p_idx=0
+        n_paras=len(raw_paras)
+        while p_idx<n_paras:
+            paragraph=raw_paras[p_idx]
+            if not paragraph.strip():
+                k_empty=0
+                while p_idx<n_paras and not raw_paras[p_idx].strip():
+                    k_empty+=1
+                    p_idx+=1
+                if p_idx>=n_paras:
+                    break
+                next_num=extract_item_number(raw_paras[p_idx])
+                if next_num is not None and active_num is not None and next_num!=active_num:
+                    self.y+=min(2,k_empty)*spacing
+                    active_num=next_num
+                elif active_num is not None:
+                    pass
+                else:
+                    self.y+=min(1,k_empty)*spacing
+                continue
+
+            para_num=extract_item_number(paragraph)
+            if para_num is not None:
+                active_num=para_num
+            is_last_para=all(not rp.strip() for rp in raw_paras[p_idx+1:])
+            p_idx+=1
+
+            can_measure=(
+                use_luhman
+                and '$' not in paragraph
+                and '\u0304' not in paragraph
+                and all(c in CHARS or self._has_prose_sym(c) for c in paragraph)
+            )
+            if can_measure:
+                indent=len(paragraph)-len(paragraph.lstrip(' '))
+                indent_w=indent*size*.55
+                words=[w for w in paragraph.lstrip(' ').split(' ') if w]
+                if not words:
+                    continue
+                prepared=[self._prepare_luhman_word(w,size,row_sp,allow_tilt,variation) for w in words]
+                packed=[]
+                cur_items,cur_gaps,cur_w=[],[],indent_w
+                for item in prepared:
+                    w_px=item[4]
+                    if not cur_items:
+                        cur_items.append(item)
+                        cur_w+=w_px
+                    else:
+                        gap=size*(.66+self.rng.uniform(-.04,.05)*variation)
+                        if cur_w+gap+w_px<=line_avail_w:
+                            cur_gaps.append(gap)
+                            cur_items.append(item)
+                            cur_w+=gap+w_px
+                        else:
+                            packed.append((cur_items,cur_gaps,len(packed)==0))
+                            cur_items=[item]
+                            cur_gaps=[]
+                            cur_w=w_px
+                if cur_items:
+                    packed.append((cur_items,cur_gaps,len(packed)==0))
+                for l_i,(w_items,w_gaps,is_first) in enumerate(packed):
+                    self.check()
+                    is_last_line=(is_last_para and l_i==len(packed)-1)
+                    step=heading_end_step if (is_heading and is_last_line) else spacing
+                    self.ensure_space(step if not is_heading else spacing)
+                    dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                    dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                    lead_off=indent_w if is_first else 0.0
+                    start_x=max(24.0,base_x+dx+lead_off)
+                    target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                    self._emit_luhman_line(w_items,w_gaps,start_x,target_bl,size,max(40.0,avail_w-dx-lead_off))
+                    self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+            else:
+                lines=wrap_words_for_width(paragraph,line_avail_w,size,char_factor=0.46)
+                for l_i,content in enumerate(lines):
+                    self.check()
+                    is_last_line=(is_last_para and l_i==len(lines)-1)
+                    step=heading_end_step if (is_heading and is_last_line) else spacing
+                    self.ensure_space(step if not is_heading else spacing)
+                    indent=len(content)-len(content.lstrip(' '))
+                    dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                    dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                    start_x=max(24.0,base_x+dx+indent*size*.55)
+                    target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                    self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40.0,avail_w-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
+                    self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
 
     def equation(self,block,slot=None):
         slot=slot or LayoutSlot(0,52.0,690.0)
-        scale=min(1,slot.width/max(1,block['width']),900/max(1,block['height']))
+        base_scale=min(1,slot.width/max(1,block['width']),900/max(1,block['height']))
+        is_lined=self.spec['paper']['style']=='lined'
+        single_line=is_lined and not is_multiline_math(block)
+        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.5
+        if single_line:
+            rule=self.spec['paper']['spacing']
+            body_size=self.style.get('height',18.0)
+            body_step=self._body_line_step()
+            self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
+            self.ensure_space(body_step)
+            baseline_y=self.y
+            raw_bl=self._math_baseline_offset(block['tokens'],block['height'])
+            raw_desc=max(0.0,block['height']-raw_bl)
+            non_rule=[t for t in block['tokens'] if not t.get('rule') and t.get('height',0)>0]
+            max_h=max((t['height'] for t in non_rule),default=block['height'])
+            main_hs=[t['height'] for t in non_rule if t['height']>=0.72*max_h]
+            main_tok_h=statistics.median(main_hs) if main_hs else block['height']
+            scale=min(base_scale,(body_size*1.15)/max(1.0,main_tok_h),(rule*0.76)/max(1.0,raw_bl))
+            if raw_desc>1.0:
+                scale=min(scale,(rule*0.28)/raw_desc)
+            eq_w=block['width']*scale
+            base_x=slot.x
+            if slot.align=='center':
+                base_x+=max(0.0,(slot.width-eq_w)*0.5)
+            elif slot.align=='right':
+                base_x+=max(0.0,slot.width-eq_w)
+            top_y=baseline_y-raw_bl*scale
+            prev_flag=getattr(self,'_in_single_line_math',False)
+            self._in_single_line_math=True
+            try:
+                self._emit_math_tokens(block['tokens'],base_x,top_y,scale,overshoot,row_spacing=rule)
+            finally:
+                self._in_single_line_math=prev_flag
+            self.y=baseline_y+body_step
+            return
+        scale=base_scale
         height=block['height']*scale
         eq_w=block['width']*scale
         base_x=slot.x
@@ -1628,11 +1973,11 @@ class Builder:
             base_x+=max(0.0,(slot.width-eq_w)*0.5)
         elif slot.align=='right':
             base_x+=max(0.0,slot.width-eq_w)
-        self.ensure_space(height+24)
+        eq_pad=max(16.0,self.style.get('height',18.0)*0.90)
+        self.ensure_space(height+eq_pad)
         y=self.y
-        overshoot=self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.5
         self._emit_math_tokens(block['tokens'],base_x,y,scale,overshoot)
-        self.y+=height+24
+        self.y+=height+eq_pad
 
     def plot(self,block,slot=None):
         slot=slot or LayoutSlot(0,52.0,690.0,plot_classic=True)
@@ -2234,6 +2579,12 @@ class Builder:
         derived=int.from_bytes(hashlib.sha256(f'{self.seed}:{block["id"]}'.encode()).digest()[:4],'big')
         block_seed=self.block_seeds.setdefault(block['id'],derived)
         self.rng=random.Random(block_seed)
+        if self.spec['paper']['style']=='lined' and (
+            block['kind'] in ('text','heading')
+            or (block['kind']=='math' and not is_multiline_math(block))
+        ):
+            rule=self.spec['paper']['spacing']
+            self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
         entry={'id':block['id'],'kind':block['kind'],'pages':[],'strokeIds':[],
                'layoutStart':{'page':len(self.pages)-1,'x':slot.x,'width':slot.width,'y':self.y,'t':self.clock,
                               'align':slot.align,'plotClassic':slot.plot_classic,'compact':slot.compact}}
@@ -2258,16 +2609,44 @@ class Builder:
         self.mapping=[None]*len(blocks)
         if forced_slot is not None:
             entry=self._render_block(0,blocks[0],forced_slot)
-            self.y+=12
             entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
             self.progress(0,'Completed block 1',1)
             return self.pages,self.mapping,self.warnings
         mode=self.spec.get('layout','auto')
-        block_gap=8.0 if mode=='compact' else 12.0
+        is_lined=self.spec['paper']['style']=='lined'
+        rule=self.spec['paper']['spacing']
+        body_step=self._body_line_step()
+        has_numbered_headings=any(b['kind']=='heading' and extract_item_number(b.get('text','')) is not None for b in blocks)
+        active_num=None
+        prev_band_kind=None
+        prev_band_page=0
+        prev_band_y=self.y
         profiles=[analyze_block(i,b,self.spec['paper'],self.style,self.layout_style) for i,b in enumerate(blocks)]
         bands=plan_bands(self.spec,self.style,self.layout_style)
-        for band in bands:
+        for b_idx,band in enumerate(bands):
             self.check()
+            first_b=blocks[band.columns[0].block_indices[0]]
+            band_num=block_item_number(first_b,has_numbered_headings)
+            if b_idx>0 and self.y>74.0:
+                if band_num is not None and active_num is not None and band_num!=active_num:
+                    extra_bl=1 if mode=='compact' else 2
+                elif (band_num is not None and active_num is None) or (first_b['kind']=='heading' and prev_band_kind is not None):
+                    extra_bl=1
+                else:
+                    extra_bl=0
+                if extra_bl>0:
+                    if is_lined:
+                        snapped_y=74+math.ceil(max(0,self.y-74)/rule)*rule
+                        target_y=snapped_y+extra_bl*rule
+                        max_y=prev_band_y+min(3,extra_bl+1)*rule if prev_band_page==len(self.pages)-1 else target_y
+                        self.y=min(target_y,max(snapped_y,max_y))
+                    else:
+                        target_y=self.y+extra_bl*body_step
+                        max_y=prev_band_y+min(3,extra_bl+1)*body_step if prev_band_page==len(self.pages)-1 else target_y
+                        self.y=min(target_y,max(self.y,max_y))
+                elif not is_lined:
+                    padded_prev=prev_band_kind in ('math','plot','table','diagram')
+                    self.y+=2.0 if padded_prev else (4.0 if mode=='compact' else 6.0)
             if band.keep_with_next and self.y+band.est_h+60.0>1071.0 and self.y>74.0:
                 self.new_page()
             elif len(band.columns)>1 and self.y+band.est_h>1071.0 and self.y>74.0:
@@ -2278,19 +2657,29 @@ class Builder:
             for col in band.columns:
                 self.page=self.pages[row_start_page]
                 self.y=row_start_y
-                for idx in col.block_indices:
+                for bi_pos,idx in enumerate(col.block_indices):
+                    blk=blocks[idx]
+                    blk_num=block_item_number(blk,has_numbered_headings)
+                    if blk_num is not None:
+                        active_num=blk_num
+                    self._active_item_num=active_num
+                    if bi_pos>0 and not is_lined:
+                        prev_kind=blocks[col.block_indices[bi_pos-1]]['kind']
+                        self.y+=2.0 if prev_kind in ('math','plot','table','diagram') else (4.0 if mode=='compact' else 6.0)
                     slot=slot_for_profile(profiles[idx],col,mode)
-                    entry=self._render_block(idx,blocks[idx],slot)
-                    self.y+=block_gap
+                    entry=self._render_block(idx,blk,slot)
                     entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
                     self.progress(idx,f'Completed block {idx+1}',1)
                 col_end_states.append((len(self.pages)-1,self.y))
             max_page=max(p for p,_ in col_end_states)
             self.page=self.pages[max_page]
             self.y=max(y for p,y in col_end_states if p==max_page)
+            prev_band_page=max_page
+            prev_band_y=self.y
+            prev_band_kind=blocks[band.columns[-1].block_indices[-1]]['kind']
             if getattr(band,'divider',False) and len(band.columns)==2 and all(p==row_start_page for p,_ in col_end_states):
                 div_x=0.5*((band.columns[0].x+band.columns[0].width)+band.columns[1].x)
-                div_y1=max(row_start_y+4.0,self.y-block_gap)
+                div_y1=max(row_start_y+4.0,self.y-4.0)
                 if div_y1>row_start_y+18.0:
                     self.page=self.pages[row_start_page]
                     self.emit(marks.line((div_x,row_start_y+2.0),(div_x,div_y1)),0,0,pin=False,overshoot=0.4,stroke_width=self.style.get('width',1.1)*0.78)

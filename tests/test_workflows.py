@@ -101,7 +101,7 @@ class WorkflowTests(unittest.TestCase):
         pages,mapping,_=Builder(self.store,profile,spec,8).build()
         a,b=pages[0]['strokes']
         self.assertAlmostEqual(max(p['y'] for p in a['points']),74)
-        self.assertAlmostEqual(max(p['y'] for p in b['points']),122)
+        self.assertAlmostEqual(max(p['y'] for p in b['points']),98)
         self.assertGreater(min(p['x'] for p in a['points']),min(p['x'] for p in b['points'])+25)
 
     def test_seeded_graphs_export_finite_slate_ink(self):

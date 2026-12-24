@@ -16,9 +16,42 @@ GUTTER_AUTO = 22.0
 GUTTER_COMPACT = 18.0
 
 _KV_RE = re.compile(
-    r'(=|:|\b(?:V|A|mA|uA|ohm|Ω|Hz|kHz|MHz|W|kW|J|kJ|s|ms|m|cm|mm|km|kg|g|mol|K|C|F|uF|H|T|N|Pa|rad|deg|min|jam|hari|kWh|Rp)\b)'
+    r'(=|\b(?:V|mA|uA|ohm|Ω|Hz|kHz|MHz|kW|kJ|ms|cm|mm|km|kg|mol|uF|Pa|rad|deg|min|jam|hari|kWh|Rp)\b|\d\s*(?::|A|W|J|s|m|g|K|C|F|H|T|N)\b)'
 )
+_PROSE_LEAD_RE = re.compile(r'^\s*(?:step\s*\d+|langkah\s*\d+|note\s*:|catatan\s*:|summary\s*:|conclusion\s*:)', re.I)
+_HARD_MATH_OP_RE = re.compile(r'(=|->|=>|≈|≤|≥|\^|\*|/)')
 _CALC_RE = re.compile(r'(=|->|=>|≈|≤|≥|\^|\*|/|^\s*(?:[a-zA-Z0-9]+[.)]|\([a-zA-Z0-9]+\)))', re.M)
+
+_NAMED_ITEM_RE = re.compile(
+    r'^\s*(?:problem|soal|question|no\.?|nomor|part|bagian|exercise|latihan|task|q)\s*#?\s*(\d+)(?:\s*[.:)\-]|$)',
+    re.I,
+)
+_HASH_ITEM_RE = re.compile(r'^\s*#(\d+)(?:\s*[.:)\-]|$)')
+_NUM_PREFIX_RE = re.compile(r'^\s*(\d+)[a-z]?(?:[.)])(?:\s+|$)')
+
+
+def extract_item_number(text: str) -> str | None:
+    """Return top-level item number from a heading or line, or None if not a numbered item."""
+    for raw in (text or '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        for pat in (_NAMED_ITEM_RE, _HASH_ITEM_RE, _NUM_PREFIX_RE):
+            m = pat.match(line)
+            if m:
+                return m.group(1)
+        return None
+    return None
+
+
+def block_item_number(block: dict, has_numbered_headings: bool) -> str | None:
+    """Return the top-level item number introduced by a block, if any."""
+    kind = block.get('kind')
+    if kind == 'heading':
+        return extract_item_number(block.get('text', ''))
+    if kind == 'text' and not has_numbered_headings:
+        return extract_item_number(block.get('text', ''))
+    return None
 
 
 @dataclass
@@ -138,7 +171,7 @@ def _split_math_aware_tokens(text: str) -> list[str]:
     return tokens
 
 
-def wrap_words_for_width(text: str, avail_w: float, size: float, char_factor: float = 0.54) -> list[str]:
+def wrap_words_for_width(text: str, avail_w: float, size: float, char_factor: float = 0.48) -> list[str]:
     """Wrap text onto whole-word lines fitting avail_w without ever splitting a word or $...$ math."""
     if not text:
         return []
@@ -247,6 +280,8 @@ def _text_role(content: str) -> str:
     has_kv = bool(_KV_RE.search(content))
     has_calc = bool(_CALC_RE.search(content))
     has_step_or_op = bool(_STEP_OR_OP_RE.search(content))
+    if _PROSE_LEAD_RE.match(lines[0]) and not _HARD_MATH_OP_RE.search(content):
+        return 'prose'
     if max_line <= 46 and total <= 150 and len(lines) <= 4 and has_step_or_op:
         return 'calculation'
     if max_line <= 38 and total <= 180 and len(lines) <= 4 and has_kv and not has_step_or_op:
@@ -258,26 +293,55 @@ def _text_role(content: str) -> str:
     return 'prose'
 
 
+_MULTILINE_MATH_RE = re.compile(
+    r'(\\d?frac|\\tfrac|\\cfrac|\\d?binom|\\tbinom|\\choose'
+    r'|\\begin\{(?:pmatrix|bmatrix|vmatrix|Bmatrix|matrix|cases|aligned|align\*?|array|gather\*?|split)\}'
+    r'|\\\\|\\sum|\\prod|\\iiint|\\iint|\\oint|\\int)'
+)
+_BIG_OP_TEXTS = frozenset('∑∏∫∬∭∮')
+
+
+def is_multiline_math(block: dict) -> bool:
+    """Return True for math requiring 2+ vertical lines (fractions, matrices, cases, sums, integrals)."""
+    latex = block.get('latex') or ''
+    if _MULTILINE_MATH_RE.search(latex):
+        return True
+    if any((t.get('text') or '').strip() in _BIG_OP_TEXTS for t in (block.get('tokens') or [])):
+        return True
+    return float(block.get('height', 24.0)) > 39.0
+
+
 def estimate_block_height(block: dict, width: float, paper: dict, style: dict, layout_style: dict) -> float:
     """Conservative height estimate for a block rendered inside `width`."""
     kind = block['kind']
     if kind in ('text', 'heading'):
-        size = style.get('height', 18.0) * (1.45 if kind == 'heading' else 1.0)
+        body_size = style.get('height', 18.0)
+        size = body_size * (1.45 if kind == 'heading' else 1.0)
         is_lined = paper.get('style') == 'lined'
-        spacing = max(paper.get('spacing', 24.0), size * (1.32 if is_lined else 1.48))
+        rule = paper.get('spacing', 24.0)
+        body_step = max(rule, body_size * (1.32 if is_lined else 1.48))
+        spacing = max(rule, size * (1.32 if is_lined else 1.48))
+        if is_lined or (paper.get('style') == 'grid' and body_step <= 28.0):
+            body_step = math.ceil(body_step / rule) * rule
         if is_lined or (paper.get('style') == 'grid' and spacing <= 28.0):
-            rule = paper.get('spacing', 24.0)
             spacing = math.ceil(spacing / rule) * rule
         total_lines = 0
         for para in block['text'].split('\n'):
             if not para:
                 total_lines += 1
             else:
-                total_lines += max(1, len(wrap_words_for_width(para, max(40.0, width - 12.0), size, char_factor=0.54)))
-        return total_lines * spacing + (6.0 if kind == 'heading' else 0.0)
+                total_lines += max(1, len(wrap_words_for_width(para, max(40.0, width), size, char_factor=0.48)))
+        if kind == 'heading':
+            last_step = body_step if is_lined else max(body_step, size * 1.15)
+            return max(0, total_lines - 1) * spacing + last_step
+        return total_lines * spacing
     if kind == 'math':
+        if paper.get('style') == 'lined' and not is_multiline_math(block):
+            rule = paper.get('spacing', 24.0)
+            body_step = max(rule, style.get('height', 18.0) * 1.32)
+            return math.ceil(body_step / rule) * rule
         scale = min(1.0, width / max(1.0, block.get('width', 200.0)), 900.0 / max(1.0, block.get('height', 40.0)))
-        return block.get('height', 40.0) * scale + 24.0
+        return block.get('height', 40.0) * scale + max(16.0, style.get('height', 18.0) * 0.90)
     if kind == 'plot':
         labels = bool(block.get('labels', False))
         plot_w = max(180.0, min(620.0, width - (28.0 if labels else 14.0)))

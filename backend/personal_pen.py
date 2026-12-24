@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 from . import ocr_verifier
+from .ocr_verifier import is_all_caps_word
 from .neural import CHARS, EngineUnavailable, InvalidText, build_writer
 
 
@@ -200,6 +201,27 @@ class PersonalStrokePen:
         ys = sorted(p[1] for p in pts)
         core_h = max(0.5, ys[int(0.85 * (len(ys) - 1))] - ys[int(0.15 * (len(ys) - 1))])
         non_tiny = [st for st in positions if (max(p[1] for p in st) - min(p[1] for p in st)) >= 0.28 * core_h] or positions
+        if txt and is_all_caps_word(txt):
+            # Cluster x-overlapping strokes so multi-stroke capitals return cap height, not crossbar height.
+            by_x = sorted(non_tiny, key=lambda st: min(p[0] for p in st))
+            cls_c = []
+            for st in by_x:
+                sminx, smaxx = min(p[0] for p in st), max(p[0] for p in st)
+                sminy, smaxy = min(p[1] for p in st), max(p[1] for p in st)
+                if not cls_c:
+                    cls_c.append({'minx': sminx, 'maxx': smaxx, 'miny': sminy, 'maxy': smaxy})
+                else:
+                    prev = cls_c[-1]
+                    ov = min(prev['maxx'], smaxx) - max(prev['minx'], sminx)
+                    if ov >= 0.30 * min(max(0.05, prev['maxx'] - prev['minx']), max(0.05, smaxx - sminx)):
+                        prev['minx'] = min(prev['minx'], sminx)
+                        prev['maxx'] = max(prev['maxx'], smaxx)
+                        prev['miny'] = min(prev['miny'], sminy)
+                        prev['maxy'] = max(prev['maxy'], smaxy)
+                    else:
+                        cls_c.append({'minx': sminx, 'maxx': smaxx, 'miny': sminy, 'maxy': smaxy})
+            if cls_c:
+                return float(statistics.median(c['maxy'] - c['miny'] for c in cls_c))
         hs = sorted(max(p[1] for p in st) - min(p[1] for p in st) for st in non_tiny)
         if not hs:
             return 0.0
@@ -282,6 +304,19 @@ class PersonalStrokePen:
 
     @staticmethod
     def _word_step_length(text: str, steps_mult: float = 1.0) -> int:
+        if is_all_caps_word(text):
+            tot = 22.0
+            for ch in text:
+                if ch in 'MWHEBRKGQ':
+                    tot += 25.0
+                elif ch == 'I':
+                    tot += 15.5
+                elif ch.isupper():
+                    tot += 22.5
+                else:
+                    tot += 16.0
+            length = max(40, int(round(tot * steps_mult)))
+            return ((length + 7) // 8) * 8
         tot = 20.0
         for ch in text:
             if ch in 'MWHEBRKGQ':
@@ -533,6 +568,8 @@ class PersonalStrokePen:
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
             is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
+            is_caps_text = not is_num_text and is_all_caps_word(text)
+            strict_clean = is_num_text or is_caps_text
             sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)] if _depth > 0 else [
                 (2, 2.15, 1.12 if is_num_text else 1.0, 8111),
                 (3, 2.30, 1.18 if is_num_text else 1.10, 12197),
@@ -542,7 +579,7 @@ class PersonalStrokePen:
             if passing_all:
                 clean_all = [t for t in passing_all if t[1].get('clean_pass')]
                 best_pass_neat = max(passing_all, key=lambda t: t[0])[1].get('neatness', 0.0)
-                if not is_num_text and not clean_all and best_pass_neat < -0.95 and _depth == 0:
+                if not strict_clean and not clean_all and best_pass_neat < -0.95 and _depth == 0:
                     for offset, sw_cfg, sw_mult, s_base in sweep_cfgs[:2]:
                         sw_style = (base_idx + offset) % max(1, len(self.styles))
                         cands_sw = self._sample_batch(
@@ -559,7 +596,7 @@ class PersonalStrokePen:
                         clean_all = [t for t in passing_all if t[1].get('clean_pass')]
                         if clean_all:
                             break
-                if clean_all or not is_num_text:
+                if clean_all or not strict_clean:
                     if _depth == 0:
                         self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
                     return max(clean_all or passing_all, key=lambda t: t[0])[2]
@@ -580,7 +617,7 @@ class PersonalStrokePen:
                     if ver['passed']:
                         passing_sw.append((rk, ver, rows))
                 clean_sw = [t for t in passing_sw if t[1].get('clean_pass')]
-                if clean_sw or (passing_sw and not is_num_text):
+                if clean_sw or (passing_sw and not strict_clean):
                     if _depth == 0:
                         self.stats['r2_pass'] += 1
                     return max(clean_sw or passing_sw, key=lambda t: t[0])[2]
@@ -588,7 +625,7 @@ class PersonalStrokePen:
             # Round 3: Smarter neural subword splitting for words >= 3 chars or 2-char num/sym without spaces
             can_split_2 = (len(text) == 2 and any(c.isdigit() or c.isupper() for c in text))
             if (len(text) >= 3 or can_split_2) and ' ' not in text and _depth < 2:
-                dig_gap = 1.05 if is_num_text else 0.55
+                dig_gap = 1.05 if is_num_text else (0.85 if is_caps_text else 0.55)
                 dot_gap = 0.65 if is_num_text else 0.45
                 neg_gap = 0.85 if is_num_text else 0.30
                 split_candidates = []
@@ -644,6 +681,31 @@ class PersonalStrokePen:
                         return joined3
                     if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                         best_rows, best_ver = joined3, j3_ver
+
+                # Verified single-capital stitched fallback for all-caps words when chunk splits fail clean_pass
+                if is_caps_text and _depth == 0 and len(text) >= 2:
+                    stitched = self._write_luhman(
+                        text[0], seed + 52103, cancel=cancel, progress=None,
+                        style_index=base_idx, _depth=1,
+                    )
+                    prefix_txt = text[0]
+                    for ch_i, ch in enumerate(text[1:], start=1):
+                        ch_style = (base_idx + ch_i) % max(1, len(self.styles))
+                        ch_rows = self._write_luhman(
+                            ch, seed + 52103 + ch_i * 1307, cancel=cancel, progress=None,
+                            style_index=ch_style, _depth=1,
+                        )
+                        stitched = self._stitch_subwords(
+                            stitched, ch_rows, gap=0.82, left_text=prefix_txt, right_text=ch,
+                        )
+                        prefix_txt += ch
+                    st_ver = verifier.verify_batch([stitched], text)[0]
+                    st_rk = _rank(0.0, st_ver)
+                    if st_ver['passed']:
+                        self.stats['r3_split_pass'] += 1
+                        return stitched
+                    if st_rk > best_rank:
+                        best_rows, best_ver, best_rank = stitched, st_ver, st_rk
                 if len(text) >= 9 and _depth == 0:
                     cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
                     chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
