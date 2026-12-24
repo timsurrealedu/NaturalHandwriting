@@ -66,6 +66,7 @@ class Band:
     columns: list[Column]
     est_h: float
     keep_with_next: bool = False
+    divider: bool = False
 
 
 def diagram_bbox(block: dict) -> tuple[float, float, float, float]:
@@ -76,19 +77,30 @@ def diagram_bbox(block: dict) -> tuple[float, float, float, float]:
         px, py = float(el['x']), float(el['y'])
         w, h = float(el['width']), float(el['height'])
         shape = el['shape']
-        if shape in ('line', 'arrow', 'curved_arrow'):
+        if el.get('points'):
+            pts = el['points']
+            x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+            y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        elif shape in ('line', 'arrow', 'curved_arrow', 'double_arrow', 'dashed_line', 'dashed_arrow'):
             x0, x1 = min(px, px + w), max(px, px + w)
             y0, y1 = min(py, py + h), max(py, py + h)
             if shape == 'curved_arrow':
                 mx, my = px + w * 0.5 - h * 0.18, py + h * 0.5 + w * 0.18
                 x0, x1 = min(x0, mx), max(x1, mx)
                 y0, y1 = min(y0, my), max(y1, my)
+        elif shape == 'square':
+            s = max(w, abs(h))
+            x0, x1, y0, y1 = px, px + s, py, py + s
+        elif shape == 'point':
+            x0, x1, y0, y1 = px - 6.0, px + 6.0, py - 6.0, py + 6.0
+        elif shape == 'number_line':
+            x0, x1, y0, y1 = px - 12.0, px + w + 12.0, py - 18.0, py + max(32.0, abs(h))
         else:
             x0, x1 = px, px + w
             y0, y1 = py, py + abs(h)
         lbl = (el.get('label') or '').strip()
         if lbl:
-            if shape in ('rectangle', 'rounded', 'circle', 'diamond'):
+            if shape in ('rectangle', 'rounded', 'circle', 'diamond', 'square', 'ellipse', 'polygon', 'parallelogram', 'trapezoid', 'cube', 'cylinder'):
                 est_w = len(lbl) * 13.0 * 0.52 + 12.0
                 if est_w > (x1 - x0):
                     cx = 0.5 * (x0 + x1)
@@ -104,16 +116,89 @@ def diagram_bbox(block: dict) -> tuple[float, float, float, float]:
     return (min_x, min_y, max(min_x + 1.0, max_x), max(min_y + 1.0, max_y))
 
 
+def word_visual_units(word: str) -> float:
+    """Estimate relative horizontal advance units of a word accounting for narrow/wide and math glyphs."""
+    cleaned = word.strip('$') if (len(word) >= 3 and word.startswith('$') and word.endswith('$')) else word
+    return sum(
+        0.58 if c in "iljt1I.,!|'-′" else (1.28 if c in 'mwMW∑∏Ωℝℤℕℚℂ' else (1.12 if (c.isupper() or c in '≤≥≠≈≡→←↔⇒⇐⇔') else 1.0))
+        for c in cleaned
+    )
+
+
+def _split_math_aware_tokens(text: str) -> list[str]:
+    """Split text on whitespace while keeping inline $...$ LaTeX segments intact."""
+    tokens: list[str] = []
+    for part in re.split(r'(\$[^$\n]+?\$)', text):
+        if not part:
+            continue
+        if len(part) >= 3 and part.startswith('$') and part.endswith('$'):
+            tokens.append(part)
+        else:
+            tokens.extend(part.split())
+    return tokens
+
+
+def wrap_words_for_width(text: str, avail_w: float, size: float, char_factor: float = 0.54) -> list[str]:
+    """Wrap text onto whole-word lines fitting avail_w without ever splitting a word or $...$ math."""
+    if not text:
+        return []
+    leading = len(text) - len(text.lstrip(' '))
+    indent_prefix = text[:leading]
+    words = _split_math_aware_tokens(text.lstrip(' '))
+    if not words:
+        return []
+    space_w = size * 0.66
+    lines: list[str] = []
+    cur_words: list[str] = []
+    cur_w = leading * size * 0.55
+    for w in words:
+        ww = word_visual_units(w) * size * char_factor
+        if not cur_words:
+            cur_words.append(w)
+            cur_w = (leading * size * 0.55 if not lines else 0.0) + ww
+        elif cur_w + space_w + ww <= avail_w:
+            cur_words.append(w)
+            cur_w += space_w + ww
+        else:
+            prefix = indent_prefix if not lines else ''
+            lines.append(prefix + ' '.join(cur_words))
+            cur_words = [w]
+            cur_w = ww
+    if cur_words:
+        prefix = indent_prefix if not lines else ''
+        lines.append(prefix + ' '.join(cur_words))
+    return lines
+
+
+def table_column_widths(block: dict, table_w: float, style: dict) -> list[float]:
+    """Allocate table column widths proportional to longest whole word and cell length."""
+    headers = block.get('headers') or []
+    rows = block.get('rows') or [[]]
+    col_count = max(1, len(rows[0]))
+    weights = block.get('columnWidths')
+    if not weights:
+        weights = []
+        for c in range(col_count):
+            col_cells = ([headers[c]] if c < len(headers) else []) + [r[c] for r in rows if c < len(r)]
+            max_word_u = max((word_visual_units(w) for cell in col_cells for w in cell.split()), default=4.0)
+            max_cell_u = max((word_visual_units(cell) for cell in col_cells), default=4.0)
+            weights.append(max(4.5, max_word_u * 1.18, max_cell_u * 0.88))
+    tot = sum(weights) or 1.0
+    return [table_w * w / tot for w in weights]
+
+
 def table_natural_width(block: dict, style: dict) -> float:
-    """Compute natural table width from longest header/cell per column, capped at 684px."""
+    """Compute natural table width from longest whole word and cell per column, capped at 684px."""
     headers = block.get('headers') or []
     rows = block.get('rows') or [[]]
     col_count = max(1, len(rows[0]))
     text_size = max(12.0, min(17.0, style.get('height', 18.0) * 0.88))
     total = 0.0
     for c in range(col_count):
-        longest = max([len(headers[c]) if c < len(headers) else 0] + [len(r[c]) for r in rows if c < len(r)])
-        total += max(58.0, longest * text_size * 0.62 + 24.0)
+        col_cells = ([headers[c]] if c < len(headers) else []) + [r[c] for r in rows if c < len(r)]
+        max_word_u = max((word_visual_units(w) for cell in col_cells for w in cell.split()), default=4.0)
+        max_cell_u = max((word_visual_units(cell) for cell in col_cells), default=4.0)
+        total += max(58.0, max(max_word_u * 1.05, max_cell_u) * text_size * 0.56 + 22.0)
     return min(684.0, total)
 
 
@@ -183,13 +268,12 @@ def estimate_block_height(block: dict, width: float, paper: dict, style: dict, l
         if is_lined or (paper.get('style') == 'grid' and spacing <= 28.0):
             rule = paper.get('spacing', 24.0)
             spacing = math.ceil(spacing / rule) * rule
-        limit = min(85, max(10, int((width - 12.0) / (size * 0.64))))
         total_lines = 0
         for para in block['text'].split('\n'):
             if not para:
                 total_lines += 1
             else:
-                total_lines += max(1, len(textwrap.wrap(para, width=limit, replace_whitespace=False, break_on_hyphens=False)))
+                total_lines += max(1, len(wrap_words_for_width(para, max(40.0, width - 12.0), size, char_factor=0.54)))
         return total_lines * spacing + (6.0 if kind == 'heading' else 0.0)
     if kind == 'math':
         scale = min(1.0, width / max(1.0, block.get('width', 200.0)), 900.0 / max(1.0, block.get('height', 40.0)))
@@ -207,21 +291,15 @@ def estimate_block_height(block: dict, width: float, paper: dict, style: dict, l
     if kind == 'table':
         text_size = max(12.0, min(17.0, style.get('height', 18.0) * 0.88))
         headers = block.get('headers') or []
+        footer = block.get('footer') or []
         rows = block['rows']
-        col_count = max(1, len(rows[0]))
-        weights = block.get('columnWidths') or [
-            max(5, max([len(headers[c]) if c < len(headers) else 0] + [len(r[c]) for r in rows]))
-            for c in range(col_count)
-        ]
-        tot = sum(weights)
-        col_ws = [width * w / tot for w in weights]
+        col_ws = table_column_widths(block, width, style)
         total_h = 0.0
-        for row in ([headers] if headers else []) + rows:
+        for row in ([headers] if headers else []) + rows + ([footer] if footer else []):
             max_lines = 1
             for ci, cell in enumerate(row):
-                lim = max(4, int((col_ws[ci] - 14.0) / (text_size * 0.55)))
                 if cell:
-                    max_lines = max(max_lines, len(textwrap.wrap(cell, width=lim, replace_whitespace=False, break_on_hyphens=False)))
+                    max_lines = max(max_lines, len(wrap_words_for_width(cell, max(24.0, col_ws[ci] - 14.0), text_size, char_factor=0.52)))
             total_h += max(30.0, max_lines * (text_size * 1.32) + 12.0)
         return total_h + 22.0
     if kind == 'tree':
@@ -285,6 +363,7 @@ def analyze_block(index: int, block: dict, paper: dict, style: dict, layout_styl
         is_visual = True
     elif kind == 'table':
         nat_w = table_natural_width(block, style)
+        headers = block.get('headers') or []
         rows = block['rows']
         multipage_table = len(rows) > 8
         if explicit_role != 'auto':
@@ -292,7 +371,12 @@ def analyze_block(index: int, block: dict, paper: dict, style: dict, layout_styl
         else:
             role = 'summary' if (not multipage_table and nat_w <= 460.0) else 'table'
         pref_w = max(190.0, nat_w)
-        min_w = min(pref_w, max(180.0, nat_w * 0.82))
+        col_count = max(1, len(rows[0]))
+        min_word_total = sum(
+            max(52.0, max((word_visual_units(w) for cell in ([headers[c]] if c < len(headers) else []) + [r[c] for r in rows if c < len(r)] for w in cell.split()), default=4.0) * 11.5 * 0.54 + 18.0)
+            for c in range(col_count)
+        )
+        min_w = min(CONTENT_W, max(180.0, nat_w * 0.82, min_word_total))
         standalone_w = CONTENT_W if multipage_table else pref_w
         is_visual = not multipage_table
     elif kind == 'tree':
@@ -371,7 +455,28 @@ def _balance_contiguous(run: list[BlockProfile], blocks: list[dict], col_w: floa
     ]
 
 
-def _single_column_band(p: BlockProfile, blocks: list[dict], paper: dict, style: dict, layout_style: dict, classic_plot: bool = False) -> Band:
+_CAPTION_RE = re.compile(r'^\s*(?:ex|cth|example|contoh|proof|bukti|given|diketahui|ditanya|jawab|figure|fig\.?|table|tabel|graph|grafik)\b', re.I)
+
+
+def _is_caption_lead_in(block: dict, next_block: dict | None) -> bool:
+    if next_block is None or block.get('kind') != 'text':
+        return False
+    if next_block.get('kind') not in ('math', 'plot', 'table', 'tree', 'diagram'):
+        return False
+    txt = (block.get('text') or '').strip()
+    lines = [ln for ln in txt.splitlines() if ln.strip()]
+    if not lines or len(lines) > 2 or len(txt) > 140:
+        return False
+    return txt.endswith(':') or bool(_CAPTION_RE.search(txt))
+
+
+def _group_wants_divider(grp: list[BlockProfile], blocks: list[dict], mode: str) -> bool:
+    if mode == 'compact':
+        return True
+    return any(bool((blocks[g.index].get('layout') or {}).get('divider', False)) for g in grp)
+
+
+def _single_column_band(p: BlockProfile, blocks: list[dict], paper: dict, style: dict, layout_style: dict, classic_plot: bool = False, next_block: dict | None = None) -> Band:
     if classic_plot:
         w = CONTENT_W
         x = MARGIN_L
@@ -385,7 +490,8 @@ def _single_column_band(p: BlockProfile, blocks: list[dict], paper: dict, style:
         w = CONTENT_W
         x = MARGIN_L
     est_h = estimate_block_height(blocks[p.index], w, paper, style, layout_style)
-    return Band([Column(x, w, p.align, [p.index], est_h)], est_h, keep_with_next=(p.kind == 'heading'))
+    keep_next = (p.kind == 'heading') or _is_caption_lead_in(blocks[p.index], next_block)
+    return Band([Column(x, w, p.align, [p.index], est_h)], est_h, keep_with_next=keep_next)
 
 
 def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
@@ -397,7 +503,7 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
     profiles = [analyze_block(i, b, paper, style, layout_style) for i, b in enumerate(blocks)]
 
     if mode == 'flow':
-        return [_single_column_band(p, blocks, paper, style, layout_style, classic_plot=True) for p in profiles]
+        return [_single_column_band(p, blocks, paper, style, layout_style, classic_plot=True, next_block=blocks[idx + 1] if idx + 1 < len(blocks) else None) for idx, p in enumerate(profiles)]
 
     bands: list[Band] = []
     i = 0
@@ -434,7 +540,7 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
                         _stack_height([g.index for g in non_vis], blocks, other_w, paper, style, layout_style),
                     )
                     cols = [vis_col, other_col] if vis_first else [other_col, vis_col]
-                    bands.append(Band(cols, max(c.est_h for c in cols)))
+                    bands.append(Band(cols, max(c.est_h for c in cols), divider=_group_wants_divider(grp, blocks, mode)))
                 else:
                     col_count = 3 if (mode == 'compact' and len(grp) >= 3 and all(g.min_w <= 218.0 for g in grp)) else 2
                     if len(grp) <= col_count:
@@ -448,7 +554,7 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
                             eh = estimate_block_height(blocks[g.index], cw, paper, style, layout_style)
                             cols.append(Column(cx, cw, g.align, [g.index], eh))
                             cx += cw + gutter
-                        bands.append(Band(cols, max(c.est_h for c in cols)))
+                        bands.append(Band(cols, max(c.est_h for c in cols), divider=_group_wants_divider(grp, blocks, mode)))
                     else:
                         cw = (CONTENT_W - gutter * (col_count - 1)) / col_count
                         slices = _balance_contiguous(grp, blocks, cw, col_count, paper, style, layout_style)
@@ -458,7 +564,7 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
                             eh = _stack_height(sl, blocks, cw, paper, style, layout_style)
                             cols.append(Column(cx, cw, 'left', sl, eh))
                             cx += cw + gutter
-                        bands.append(Band(cols, max(c.est_h for c in cols)))
+                        bands.append(Band(cols, max(c.est_h for c in cols), divider=_group_wants_divider(grp, blocks, mode)))
                 i = j
                 continue
 
@@ -590,7 +696,8 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
                 continue
 
         # 6. Standalone block
-        bands.append(_single_column_band(p, blocks, paper, style, layout_style))
+        nxt_b = blocks[i + 1] if i + 1 < n else None
+        bands.append(_single_column_band(p, blocks, paper, style, layout_style, next_block=nxt_b))
         i += 1
 
     # 7. Safety guard: demote oversized or multipage-table multi-column bands
@@ -601,7 +708,7 @@ def plan_bands(spec: dict, style: dict, layout_style: dict) -> list[Band]:
             if has_multipage or max(c.est_h for c in band.columns) > 880.0:
                 for c in band.columns:
                     for idx in c.block_indices:
-                        safe.append(_single_column_band(profiles[idx], blocks, paper, style, layout_style))
+                        safe.append(_single_column_band(profiles[idx], blocks, paper, style, layout_style, next_block=blocks[idx + 1] if idx + 1 < n else None))
                 continue
         safe.append(band)
     return safe

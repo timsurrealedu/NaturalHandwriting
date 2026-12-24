@@ -19,11 +19,11 @@ Plan page space naturally like real handwritten notes:
   * Keep diagram coordinates tight near (0,0) (e.g. width 240, height 140) instead of spanning 600x500.
   * Pair a diagram, compact table, or plot with its related calculations/notes using a shared layout.group string.
   * For multi-step problem sets or givens, split short steps into separate blocks with role "given" or "calculation" so they can flow into 2-3 columns.
-Plots use expressions of x with + - * / ^ and sin/cos/tan/sqrt/log/exp/abs, or series of [x,y].
+Plots use expressions of x with + - * / ^ and sin/cos/tan/sqrt/log/ln/exp/abs/floor/ceil, or series of [x,y], or expressions[] for multiple curves, plus optional xLabel, yLabel, grid, arrows, shade, points, vlines, hlines, and mode (line/scatter/bar).
 Set labels:true when handwritten graph numbers and x/y axis names are requested.
-Tables use headers, rows (array of string arrays), and borders (open/full/horizontal/minimal).
+Tables use headers, rows (array of string arrays), optional footer, columnAlign, and borders (open/full/horizontal/minimal).
 Trees use root {label, children}, orientation (top-down/left-right), nodeShape (none/underline/box/pill/circle), edgeStyle (straight/curved/elbow).
-Diagrams use line/arrow/curved_arrow/rectangle/rounded/circle/triangle/diamond/brace/label elements with x,y,width,height,label.
+Diagrams use line/arrow/curved_arrow/double_arrow/dashed_line/dashed_arrow/rectangle/square/rounded/circle/ellipse/triangle/right_triangle/parallelogram/trapezoid/polygon/diamond/brace/label/polyline/freehand/arc/right_angle/point/cube/cylinder/cone/number_line elements with x,y,width,height,label (and optional fill, dashed, labelPos, sides, points).
 Diagram coordinates fit width 600, height 600. Arrow width and height describe its endpoint offset.
 Preserve requested numbers, symbols, and mathematical relations. Do not perform any external actions.
 Provide a concise title and 1-30 blocks. Never output code, file paths, scripts, or image URLs.'''
@@ -43,17 +43,20 @@ FORMAT={'type':'object','required':['title','blocks'],'properties':{
             'text':{'type':'string'},'latex':{'type':'string'},'expression':{'type':'string'},
             'xmin':{'type':'number'},'xmax':{'type':'number'},'ymin':{'type':'number'},'ymax':{'type':'number'},
             'series':{'type':'array','items':{'type':'array','items':{'type':'number'},'minItems':2,'maxItems':2}},
-            'mode':{'type':'string','enum':['line','scatter']},
+            'mode':{'type':'string','enum':['line','scatter','bar']},
             'labels':{'type':'boolean'},
+            'xLabel':{'type':'string'},'yLabel':{'type':'string'},
+            'arrows':{'type':'boolean'},'grid':{'type':'boolean'},
             'headers':{'type':'array','items':{'type':'string'}},
             'rows':{'type':'array','items':{'type':'array','items':{'type':'string'}}},
+            'footer':{'type':'array','items':{'type':'string'}},
             'borders':{'type':'string','enum':['open','full','horizontal','minimal']},
             'root':{'type':'object'},
             'orientation':{'type':'string','enum':['top-down','left-right']},
             'nodeShape':{'type':'string','enum':['none','underline','box','pill','circle']},
             'edgeStyle':{'type':'string','enum':['straight','curved','elbow']},
             'elements':{'type':'array','items':{'type':'object','required':['shape','x','y','width','height'],
-                'properties':{'shape':{'type':'string','enum':['line','arrow','curved_arrow','rectangle','rounded','circle','triangle','diamond','brace','label']},
+                'properties':{'shape':{'type':'string','enum':['line','arrow','curved_arrow','double_arrow','dashed_line','dashed_arrow','rectangle','square','rounded','circle','ellipse','triangle','right_triangle','parallelogram','trapezoid','polygon','diamond','brace','label','polyline','freehand','arc','right_angle','point','cube','cylinder','cone','number_line']},
                               **{key:{'type':'number'} for key in ('x','y','width','height')},'label':{'type':'string'}}}}}}}}}
 
 
@@ -123,8 +126,9 @@ def compose(payload):
         source='direct'
     elif prompt.startswith('/diagram '):
         shape=prompt[9:].strip()
-        if shape not in ('arrow','curved_arrow','circle','rectangle','rounded','triangle','diamond','brace','line'):
-            raise InvalidInput('Use /diagram arrow, curved_arrow, circle, rectangle, rounded, triangle, diamond, brace, or line.')
+        allowed=('arrow','curved_arrow','double_arrow','dashed_line','dashed_arrow','circle','ellipse','square','rectangle','rounded','triangle','right_triangle','parallelogram','trapezoid','polygon','diamond','brace','line','cube','cylinder','cone','number_line')
+        if shape not in allowed:
+            raise InvalidInput('Use /diagram arrow, circle, square, rectangle, triangle, right_triangle, polygon, cube, cylinder, cone, number_line, or line.')
         draft={'title':shape.replace('_',' ').capitalize(),'blocks':[{'kind':'diagram','elements':[{'shape':shape,'x':60,'y':30,'width':220,'height':100 if shape!='line' else 0}]}]};source='direct'
     else:
         messages=[{'role':'system','content':SYSTEM}]

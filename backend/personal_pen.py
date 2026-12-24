@@ -1,4 +1,5 @@
 """Optional loader for Colab Pro fine-tuned personal stroke diffusion checkpoints."""
+import contextlib
 import math
 from pathlib import Path
 
@@ -29,6 +30,10 @@ class PersonalStrokePen:
 
         self.torch = torch
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        self._use_bf16 = (
+            (self.device == 'cpu' and ocr_verifier._cpu_bf16_supported(torch))
+            or (self.device == 'cuda' and torch.cuda.is_bf16_supported())
+        )
         state = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
 
         if isinstance(state, dict) and state.get('arch') == 'luhman_writer_v1':
@@ -151,17 +156,60 @@ class PersonalStrokePen:
         ys = sorted(p[1] for p in pts)
         core_h = max(0.5, ys[int(0.85 * (len(ys) - 1))] - ys[int(0.15 * (len(ys) - 1))])
         non_tiny = [st for st in positions if (max(p[1] for p in st) - min(p[1] for p in st)) >= 0.28 * core_h] or positions
-        n_desc = sum(1 for c in txt if c in 'gjpqy')
+        n_desc = sum(1 for c in txt if c in 'gjpqyJ')
         if n_desc == 0:
             return default_base
-        n_norm = sum(1 for c in txt if c.isalnum() and c not in 'gjpqy')
+        n_norm = sum(1 for c in txt if c.isalnum() and c not in 'gjpqyJ')
         if n_norm > 0 and len(non_tiny) >= 2:
+            # Cluster x-overlapping strokes so multi-stroke letters (p, C, i) count as single letters.
+            by_x = sorted(non_tiny, key=lambda st: min(p[0] for p in st))
+            clusters = []
+            for st in by_x:
+                sminx, smaxx = min(p[0] for p in st), max(p[0] for p in st)
+                smaxy = max(p[1] for p in st)
+                if not clusters:
+                    clusters.append({'minx': sminx, 'maxx': smaxx, 'maxy': smaxy})
+                else:
+                    prev = clusters[-1]
+                    ov = min(prev['maxx'], smaxx) - max(prev['minx'], sminx)
+                    if ov >= 0.30 * min(max(0.05, prev['maxx'] - prev['minx']), max(0.05, smaxx - sminx)):
+                        prev['minx'] = min(prev['minx'], sminx)
+                        prev['maxx'] = max(prev['maxx'], smaxx)
+                        prev['maxy'] = max(prev['maxy'], smaxy)
+                    else:
+                        clusters.append({'minx': sminx, 'maxx': smaxx, 'maxy': smaxy})
+            if len(clusters) >= 2:
+                ordered = sorted(clusters, key=lambda c: c['maxy'])
+                drop_k = min(len(ordered) - 1, max(1, min(n_desc, len(ordered) - 1)))
+                return statistics.median(c['maxy'] for c in ordered[:-drop_k])
             ordered = sorted(non_tiny, key=lambda st: max(p[1] for p in st))
             drop_k = min(len(ordered) - 1, max(1, round(len(ordered) * n_desc / (n_norm + n_desc))))
             return statistics.median(max(p[1] for p in st) for st in ordered[:-drop_k])
         miny = min(p[1] for p in pts)
         maxy = max(p[1] for p in pts)
         return miny + 0.56 * (maxy - miny)
+
+    @staticmethod
+    def _estimate_xh(positions, txt: str = '') -> float:
+        import statistics
+        if not positions:
+            return 0.0
+        pts = [p for st in positions for p in st]
+        if not pts:
+            return 0.0
+        ys = sorted(p[1] for p in pts)
+        core_h = max(0.5, ys[int(0.85 * (len(ys) - 1))] - ys[int(0.15 * (len(ys) - 1))])
+        non_tiny = [st for st in positions if (max(p[1] for p in st) - min(p[1] for p in st)) >= 0.28 * core_h] or positions
+        hs = sorted(max(p[1] for p in st) - min(p[1] for p in st) for st in non_tiny)
+        if not hs:
+            return 0.0
+        if txt:
+            n_tall = sum(1 for c in txt if c.isupper() or c in 'bdfhkltgjpqy')
+            n_body = sum(1 for c in txt if c.islower() and c not in 'bdfhkltgjpqy')
+            if n_body > 0 and n_tall > 0 and len(hs) > n_tall:
+                drop_k = min(len(hs) - 1, max(1, round(len(hs) * n_tall / (n_body + n_tall))))
+                return float(statistics.median(hs[:-drop_k]))
+        return float(hs[min(len(hs) - 1, int(0.45 * (len(hs) - 1)))])
 
     @classmethod
     def _stitch_subwords(cls, left_rows, right_rows, gap: float = 0.55, left_text: str = '', right_text: str = ''):
@@ -175,14 +223,17 @@ class PersonalStrokePen:
         l_h = 0.0
         r_h = 0.0
         if l_pos and r_pos:
-            l_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in l_pos]
-            r_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in r_pos]
-            l_h = statistics.median([h for h in l_hs if h > 0.4] or l_hs)
-            r_h = statistics.median([h for h in r_hs if h > 0.4] or r_hs)
-            if l_h >= 2.0 and r_h >= 2.0:
+            l_h = cls._estimate_xh(l_pos, left_text)
+            r_h = cls._estimate_xh(r_pos, right_text)
+            if l_h < 1.2 or r_h < 1.2:
+                l_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in l_pos]
+                r_hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in r_pos]
+                l_h = statistics.median([h for h in l_hs if h > 0.4] or l_hs)
+                r_h = statistics.median([h for h in r_hs if h > 0.4] or r_hs)
+            if l_h >= 1.5 and r_h >= 1.5:
                 ratio = r_h / l_h
-                if ratio < 0.82 or ratio > 1.22:
-                    sc = max(0.80, min(1.25, l_h / r_h))
+                if ratio < 0.88 or ratio > 1.14:
+                    sc = max(0.78, min(1.28, l_h / r_h))
                     right_adj[:, :2] *= sc
         r_pos_adj, (rx0, ry0), rx_min, _, r_base, _ = cls._decode_polylines(right_adj)
         r_base = cls._true_baseline(r_pos_adj, r_base, right_text)
@@ -239,7 +290,7 @@ class PersonalStrokePen:
                 tot += 19.0
             elif ch in 'mw':
                 tot += 20.0
-            elif ch in "iljtrfI1.,!'-":
+            elif ch in "iljrI1.,!'-":
                 tot += 13.0
             elif ch == ' ':
                 tot += 9.0
@@ -254,7 +305,7 @@ class PersonalStrokePen:
         tokens = [CHARS.index(char) + 2 for char in text] + [1, 1]
         is_num_multi = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
         if len(text) == 1:
-            length = 16 if steps_mult <= 1.0 else 24
+            length = 24 if steps_mult <= 1.0 else 32
         elif is_num_multi:
             length = self._numeric_step_length(text, steps_mult)
         else:
@@ -272,7 +323,7 @@ class PersonalStrokePen:
             tok_uncond = torch.tensor([[1, 1] + [0] * (len(tokens) - 2)] * B, dtype=torch.long, device=self.device)
             st_uncond = torch.zeros_like(st_cond)
 
-        with torch.inference_mode():
+        with torch.inference_mode(), self._autocast_ctx():
             last_att = None
             for step_i in range(59, -1, -1):
                 if cancel and cancel():
@@ -285,12 +336,13 @@ class PersonalStrokePen:
                         sigma.expand(2 * B, 1, 1),
                         torch.cat([st_cond, st_uncond], dim=0),
                     )
-                    eps_c, eps_u = noise_both[:B], noise_both[B:]
+                    eps_c, eps_u = noise_both[:B].float(), noise_both[B:].float()
                     noise = eps_u + cfg * (eps_c - eps_u)
-                    lifts = lifts_both[:B]
-                    last_att = att_both[:B]
+                    lifts = lifts_both[:B].float()
+                    last_att = att_both[:B].float()
                 else:
                     noise, lifts, last_att = self.model(val, tok_cond, sigma.expand(B, 1, 1), st_cond)
+                    noise, lifts, last_att = noise.float(), lifts.float(), last_att.float()
                 next_alpha = alpha[step_i - 1] if step_i > 1 else 1.0
                 val = (val - (1 - alpha[step_i]).sqrt() * noise) / (1 - beta[step_i]).sqrt()
                 step_noise = torch.cat([torch.randn((1, length, 2), generator=g, device=self.device) for g in gens], dim=0)
@@ -375,7 +427,7 @@ class PersonalStrokePen:
                     + 3.0 * ver['min_conf']
                     + 1.5 * ver.get('nar_sim', ver['edit_sim'])
                     + 3.0 * ver['edit_sim']
-                    + 1.2 * ver.get('neatness', 0.0)
+                    + 1.55 * ver.get('neatness', 0.0)
                     + 0.30 * attn_score
                 )
 
@@ -439,9 +491,9 @@ class PersonalStrokePen:
                     self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
                 return best_rows
 
-            # Round 1: B=6 parallel candidates
+            # Round 1: B=4 parallel candidates
             cands1 = self._sample_batch(
-                text, [seed + j * 1009 for j in range(6)],
+                text, [seed + j * 1009 for j in range(4)],
                 cfg_scale=self.cfg_scale, steps_mult=1.0, cancel=cancel, progress=progress, style_index=base_idx,
             )
             vers1 = verifier.verify_batch([c[0] for c in cands1], text)
@@ -459,7 +511,7 @@ class PersonalStrokePen:
                     self.stats['r1_pass'] += 1
                 return max(clean1, key=lambda t: t[0])[2]
 
-            # Round 2: B=6 adaptive steps_mult + sharper CFG + shifted style anchor
+            # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
             pred_lens = [len(v['pred']) for v in vers1 if v['pred']]
             med_len = statistics.median(pred_lens) if pred_lens else len(text)
             if med_len < len(text):
@@ -470,7 +522,7 @@ class PersonalStrokePen:
                 steps_mult = 1.04
             alt_style = (base_idx + 1) % max(1, len(self.styles))
             cands2 = self._sample_batch(
-                text, [seed + 6053 + j * 1009 for j in range(6)],
+                text, [seed + 6053 + j * 1009 for j in range(4)],
                 cfg_scale=min(2.4, self.cfg_scale + 0.35), steps_mult=steps_mult, cancel=cancel, progress=progress, style_index=alt_style,
             )
             vers2 = verifier.verify_batch([c[0] for c in cands2], text)
@@ -494,7 +546,7 @@ class PersonalStrokePen:
                     for offset, sw_cfg, sw_mult, s_base in sweep_cfgs[:2]:
                         sw_style = (base_idx + offset) % max(1, len(self.styles))
                         cands_sw = self._sample_batch(
-                            text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017, seed + s_base + 3037],
+                            text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017],
                             cfg_scale=sw_cfg, steps_mult=sw_mult, cancel=cancel, progress=progress, style_index=sw_style,
                         )
                         vers_sw = verifier.verify_batch([c[0] for c in cands_sw], text)
@@ -516,7 +568,7 @@ class PersonalStrokePen:
             for offset, sw_cfg, sw_mult, s_base in sweep_cfgs:
                 sw_style = (base_idx + offset) % max(1, len(self.styles))
                 cands_sw = self._sample_batch(
-                    text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017, seed + s_base + 3037],
+                    text, [seed + s_base, seed + s_base + 1009, seed + s_base + 2017],
                     cfg_scale=sw_cfg, steps_mult=sw_mult, cancel=cancel, progress=progress, style_index=sw_style,
                 )
                 vers_sw = verifier.verify_batch([c[0] for c in cands_sw], text)
@@ -542,12 +594,12 @@ class PersonalStrokePen:
                 split_candidates = []
                 if len(text) == 2:
                     split_candidates.append((text[0], text[1], 1.05 if is_num_text else 0.62))
-                elif '.' in text and 1 <= text.index('.') <= len(text) - 2:
-                    dot_idx = text.index('.')
-                    split_candidates.append((text[:dot_idx], text[dot_idx:], dot_gap))
-                    split_candidates.append((text[:dot_idx + 1], text[dot_idx + 1:], dot_gap))
-                    if len(text) >= dot_idx + 3:
-                        split_candidates.append((text[:dot_idx + 2], text[dot_idx + 2:], dig_gap))
+                elif ('.' in text and 1 <= text.index('.') <= len(text) - 2) or (',' in text and 1 <= text.index(',') <= len(text) - 2):
+                    sep_idx = text.index(',') if (',' in text and 1 <= text.index(',') <= len(text) - 2 and is_num_text) else (text.index('.') if ('.' in text and 1 <= text.index('.') <= len(text) - 2) else text.index(','))
+                    split_candidates.append((text[:sep_idx], text[sep_idx:], dot_gap))
+                    split_candidates.append((text[:sep_idx + 1], text[sep_idx + 1:], dot_gap))
+                    if len(text) >= sep_idx + 3:
+                        split_candidates.append((text[:sep_idx + 2], text[sep_idx + 2:], dig_gap))
                     if len(text) >= 4:
                         split_candidates.append((text[:-1], text[-1:], dig_gap))
                     if text.startswith('-'):
@@ -598,7 +650,7 @@ class PersonalStrokePen:
                     acc4 = self._write_luhman(chunks4[0], seed + 36107, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     for ck_i, ck in enumerate(chunks4[1:], start=1):
                         nxt4 = self._write_luhman(ck, seed + 36107 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55)
+                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55, left_text=''.join(chunks4[:ck_i]), right_text=ck)
                     j4_ver = verifier.verify_batch([acc4], text)[0]
                     if j4_ver['passed']:
                         self.stats['r3_split_pass'] += 1
@@ -607,7 +659,7 @@ class PersonalStrokePen:
                         best_rows, best_ver = acc4, j4_ver
                     if best_ver['pred'] == text[:-1] and len(text) >= 6:
                         tail_rows = self._write_luhman(text[-1], seed + 44111, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42)
+                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42, left_text=text[:-1], right_text=text[-1])
                         jt_ver = verifier.verify_batch([joined_tail], text)[0]
                         if jt_ver['passed']:
                             self.stats['r3_split_pass'] += 1
@@ -618,7 +670,7 @@ class PersonalStrokePen:
                         acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                         for ck_i, ck in enumerate(chunks4[1:], start=1):
                             nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55)
+                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55, left_text=''.join(chunks4[:ck_i]), right_text=ck)
                         j4b_ver = verifier.verify_batch([acc4_b], text)[0]
                         if j4b_ver['passed']:
                             self.stats['r3_split_pass'] += 1
@@ -629,7 +681,10 @@ class PersonalStrokePen:
                     r1 = self._write_luhman(text[0], seed + 33149, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r2 = self._write_luhman(text[1], seed + 34157, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r3 = self._write_luhman(text[2], seed + 35171, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    joined3 = self._stitch_subwords(self._stitch_subwords(r1, r2, gap=0.50), r3, gap=0.50)
+                    joined3 = self._stitch_subwords(
+                        self._stitch_subwords(r1, r2, gap=0.50, left_text=text[0], right_text=text[1]),
+                        r3, gap=0.50, left_text=text[:2], right_text=text[2],
+                    )
                     j3_ver = verifier.verify_batch([joined3], text)[0]
                     if j3_ver['passed']:
                         self.stats['r3_split_pass'] += 1
@@ -666,6 +721,151 @@ class PersonalStrokePen:
                 self.model.to('cpu')
                 if self.device == 'cuda':
                     self.torch.cuda.empty_cache()
+
+    def _autocast_ctx(self):
+        if getattr(self, '_use_bf16', False):
+            return self.torch.amp.autocast(self.device, dtype=self.torch.bfloat16)
+        return contextlib.nullcontext()
+
+    def _sample_multi_word_batch(self, items, cfg_scale=None, style_index=None, cancel=None):
+        """Run one fused 60-step CFG diffusion pass for up to 4 length-bucketed words."""
+        import numpy as np
+        torch = self.torch
+        if not items:
+            return {}
+        toks_list = [[CHARS.index(c) + 2 for c in w] + [1, 1] for w, _ in items]
+        max_t = max(len(t) for t in toks_list)
+        lengths = []
+        for w, _ in items:
+            is_num_m = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
+            lengths.append(self._numeric_step_length(w) if is_num_m else self._word_step_length(w))
+        max_len = max(lengths)
+        B_per = len(items[0][1])
+        B_tot = B_per * len(items)
+        gens = [torch.Generator(device=self.device).manual_seed(int(s)) for _, seeds in items for s in seeds]
+        val = torch.cat([torch.randn((1, max_len, 2), generator=g, device=self.device) for g in gens], dim=0)
+        beta = 0.02 + torch.exp(torch.linspace(math.log(1e-5), math.log(0.4), 60, device=self.device))
+        alpha = torch.cumprod(1 - beta, 0)
+        idx = 0 if not self.styles else ((style_index if style_index is not None else int(items[0][1][0])) % len(self.styles))
+        st_cond = self.styles[idx].to(self.device).expand(B_tot, -1, -1)
+        tok_rows = [t + [0] * (max_t - len(t)) for t in toks_list for _ in range(B_per)]
+        tok_cond = torch.tensor(tok_rows, dtype=torch.long, device=self.device)
+        cfg = self.cfg_scale if cfg_scale is None else float(cfg_scale)
+        if cfg > 1.0:
+            tok_uncond = torch.tensor([[1, 1] + [0] * (max_t - 2)] * B_tot, dtype=torch.long, device=self.device)
+            st_uncond = torch.zeros_like(st_cond)
+
+        with torch.inference_mode(), self._autocast_ctx():
+            last_att = None
+            for step_i in range(59, -1, -1):
+                if cancel and cancel():
+                    raise InterruptedError('Generation canceled.')
+                sigma = alpha[step_i].sqrt().reshape(1, 1, 1)
+                if cfg > 1.0:
+                    noise_both, lifts_both, att_both = self.model(
+                        torch.cat([val, val], dim=0),
+                        torch.cat([tok_cond, tok_uncond], dim=0),
+                        sigma.expand(2 * B_tot, 1, 1),
+                        torch.cat([st_cond, st_uncond], dim=0),
+                    )
+                    eps_c, eps_u = noise_both[:B_tot].float(), noise_both[B_tot:].float()
+                    noise = eps_u + cfg * (eps_c - eps_u)
+                    lifts = lifts_both[:B_tot].float()
+                    last_att = att_both[:B_tot].float()
+                else:
+                    noise, lifts, last_att = self.model(val, tok_cond, sigma.expand(B_tot, 1, 1), st_cond)
+                    noise, lifts, last_att = noise.float(), lifts.float(), last_att.float()
+                next_alpha = alpha[step_i - 1] if step_i > 1 else 1.0
+                val = (val - (1 - alpha[step_i]).sqrt() * noise) / (1 - beta[step_i]).sqrt()
+                step_noise = torch.cat([torch.randn((1, max_len, 2), generator=g, device=self.device) for g in gens], dim=0)
+                val = val + step_noise * torch.sqrt(torch.as_tensor(1 - next_alpha, device=self.device))
+            results = torch.cat([val, lifts], -1).cpu().numpy()
+            if not torch.isfinite(val).all():
+                raise EngineUnavailable('The personal stroke checkpoint returned invalid strokes. Try regenerating this block.')
+
+        grouped = {}
+        for item_i, (text, _) in enumerate(items):
+            out = []
+            for b_off in range(B_per):
+                b = item_i * B_per + b_off
+                res = results[b]
+                att = last_att[b, :, :, :len(text)].mean(dim=0)
+                col_max = att.max(dim=0).values
+                min_peak = float(col_max.min())
+                col_sum = att.sum(dim=0)
+                pos = torch.arange(att.shape[0], device=att.device, dtype=torch.float32)[:, None]
+                com = (att * pos).sum(dim=0) / (col_sum + 1e-6)
+                mono = float(((com[1:] - com[:-1]) > -0.25).float().mean()) if len(text) > 1 else 1.0
+                max_share = float((col_sum / (col_sum.mean() + 1e-6)).max())
+                act_ppc = float((np.hypot(res[:, 0], res[:, 1]) > 0.08).sum()) / max(1, len(text))
+                score = 2.2 * min_peak + 1.5 * mono - 0.14 * abs(act_ppc - 12.0) - 0.45 * max(0.0, max_share - 2.2)
+                passed_fast = (min_peak >= 0.34 and mono >= 0.99 and 9.0 <= act_ppc <= 15.5 and max_share <= 2.2)
+                out.append((res, score, passed_fast))
+            grouped[item_i] = out
+        return grouped
+
+    def write_words_batch(self, word_seed_pairs, cancel=None, style_index=None):
+        """Synthesize multiple single words together using batched Round 1 + single-word fallback."""
+        if not word_seed_pairs:
+            return []
+        if not self.is_luhman or not ocr_verifier.is_available():
+            return [self.write(w, s, cancel=cancel, style_index=style_index) for w, s in word_seed_pairs]
+
+        results = [None] * len(word_seed_pairs)
+        buckets = {}
+        fallback_indices = []
+        for idx_p, (w, s) in enumerate(word_seed_pairs):
+            if 1 <= len(w) <= 110 and ' ' not in w and all(c in CHARS for c in w):
+                is_num_m = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
+                slen = self._numeric_step_length(w) if is_num_m else self._word_step_length(w)
+                buckets.setdefault(slen // 16, []).append((idx_p, w, s))
+            else:
+                fallback_indices.append(idx_p)
+
+        verifier = ocr_verifier.get_verifier()
+        base_idx = 0 if not self.styles else ((style_index if style_index is not None else int(word_seed_pairs[0][1])) % len(self.styles))
+
+        def _rank(attn_score, ver):
+            return (
+                (12.0 if ver.get('clean_pass') else (8.0 if ver['passed'] else 0.0))
+                + (2.0 if ver['exact_case'] else 0.0)
+                + 1.8 * ver['mean_conf']
+                + 3.0 * ver['min_conf']
+                + 1.5 * ver.get('nar_sim', ver['edit_sim'])
+                + 3.0 * ver['edit_sim']
+                + 1.55 * ver.get('neatness', 0.0)
+                + 0.30 * attn_score
+            )
+
+        self.model.to(self.device)
+        try:
+            for b_items in buckets.values():
+                for start in range(0, len(b_items), 4):
+                    chunk = b_items[start:start + 4]
+                    if len(chunk) == 1:
+                        fallback_indices.append(chunk[0][0])
+                        continue
+                    batch_in = [(w, [s + j * 1009 for j in range(4)]) for _, w, s in chunk]
+                    grouped = self._sample_multi_word_batch(batch_in, cfg_scale=self.cfg_scale, style_index=base_idx, cancel=cancel)
+                    for local_i, (orig_i, w, _) in enumerate(chunk):
+                        cands = grouped[local_i]
+                        vers = verifier.verify_batch([c[0] for c in cands], w)
+                        clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('clean_pass')]
+                        if clean:
+                            self.stats['total'] += 1
+                            self.stats['r1_pass'] += 1
+                            results[orig_i] = max(clean, key=lambda t: t[0])[1]
+                        else:
+                            fallback_indices.append(orig_i)
+        finally:
+            self.model.to('cpu')
+            if self.device == 'cuda':
+                self.torch.cuda.empty_cache()
+
+        for orig_i in fallback_indices:
+            w, s = word_seed_pairs[orig_i]
+            results[orig_i] = self._write_luhman(w, s, cancel=cancel, style_index=style_index)
+        return results
 
     def write(self, text, seed, cancel=None, progress=None, style_index=None):
         if self.is_luhman:

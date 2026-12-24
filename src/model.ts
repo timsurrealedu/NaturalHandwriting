@@ -11,14 +11,14 @@ export interface Stroke { id: string; tool: 'pen' | 'highlighter'; color: string
 export interface Page { id: string; paper: Paper; width: number; height: number; strokes: Stroke[] }
 export interface FormulaToken { text: string; x: number; y: number; width: number; height: number; rule?: boolean }
 export interface TreeNode { label: string; children?: TreeNode[] }
-export type DiagramShape = 'line' | 'arrow' | 'curved_arrow' | 'rectangle' | 'rounded' | 'circle' | 'triangle' | 'diamond' | 'brace' | 'label';
+export type DiagramShape = 'line' | 'arrow' | 'curved_arrow' | 'double_arrow' | 'dashed_line' | 'dashed_arrow' | 'rectangle' | 'square' | 'rounded' | 'circle' | 'ellipse' | 'triangle' | 'right_triangle' | 'parallelogram' | 'trapezoid' | 'polygon' | 'diamond' | 'brace' | 'label' | 'polyline' | 'freehand' | 'arc' | 'right_angle' | 'point' | 'cube' | 'cylinder' | 'cone' | 'number_line';
 export type Block =
   | { id: string; kind: 'text' | 'heading'; text: string; layout?: BlockLayout }
   | { id: string; kind: 'math'; latex: string; tokens?: FormulaToken[]; width?: number; height?: number; layout?: BlockLayout }
-  | { id: string; kind: 'plot'; expression: string; xmin: number; xmax: number; ymin?: number; ymax?: number; series?: number[][]; mode?: 'line' | 'scatter'; labels?: boolean; layout?: BlockLayout }
-  | { id: string; kind: 'table'; headers?: string[]; rows: string[][]; borders?: 'open' | 'full' | 'horizontal' | 'minimal'; columnWidths?: number[]; layout?: BlockLayout }
+  | { id: string; kind: 'plot'; expression: string; xmin: number; xmax: number; ymin?: number; ymax?: number; series?: number[][]; mode?: 'line' | 'scatter' | 'bar'; labels?: boolean; xLabel?: string; yLabel?: string; arrows?: boolean; grid?: boolean; layout?: BlockLayout }
+  | { id: string; kind: 'table'; headers?: string[]; rows: string[][]; footer?: string[]; borders?: 'open' | 'full' | 'horizontal' | 'minimal'; columnWidths?: number[]; columnAlign?: ('auto' | 'left' | 'center' | 'right')[]; layout?: BlockLayout }
   | { id: string; kind: 'tree'; root: TreeNode; orientation?: 'top-down' | 'left-right'; nodeShape?: 'none' | 'underline' | 'box' | 'pill' | 'circle'; edgeStyle?: 'straight' | 'curved' | 'elbow'; layout?: BlockLayout }
-  | { id: string; kind: 'diagram'; elements: { shape: DiagramShape; x: number; y: number; width: number; height: number; label?: string }[]; layout?: BlockLayout };
+  | { id: string; kind: 'diagram'; elements: { shape: DiagramShape; x: number; y: number; width: number; height: number; label?: string; fill?: 'none' | 'hatch' | 'crosshatch'; dashed?: boolean; labelPos?: string; sides?: number }[]; layout?: BlockLayout };
 export interface PageSpec { title: string; paper: Paper; layout?: PageLayout; blocks: Block[] }
 export interface Reference { id: string; name: string; kind: 'text' | 'symbol' | 'drawing'; label: string; width: number; height: number; motionSource: 'inferred' | 'recorded' }
 export interface Profile {

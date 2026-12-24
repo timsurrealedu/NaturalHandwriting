@@ -212,6 +212,40 @@ class RenderCliTests(unittest.TestCase):
         midtones = [c for c in colors if c != bg and c != ink]
         self.assertGreater(len(midtones), 4)
 
+    def test_colab_default_falls_back_to_local(self):
+        class FakeBuilder:
+            def __init__(self, store, profile, spec, seed=42):
+                self.spec = spec
+
+            def build(self):
+                return _fake_pages(), [], []
+
+        out_dir = self.root / "out_fallback"
+        with (
+            patch.object(render_handwriting, "Builder", FakeBuilder),
+            patch.object(render_handwriting, "_REAL_BUILDER", FakeBuilder),
+            patch.object(render_handwriting, "_local_cuda_available", return_value=False),
+            patch.object(render_handwriting, "_render_via_colab", side_effect=RuntimeError("no colab")),
+        ):
+            rc = render_handwriting.main(
+                [
+                    "--data-dir",
+                    str(self.data_dir),
+                    "--title",
+                    "Fallback Note",
+                    "--text",
+                    "Hello",
+                    "--formats",
+                    "png",
+                    "--out-dir",
+                    str(out_dir),
+                    "--name",
+                    "fallback_note",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue((out_dir / "fallback_note.png").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,13 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
+import numpy as np
 from pathlib import Path
 
 from backend import composer, references
 from backend.generation import Builder, regenerate_block
-from backend.layout import analyze_block, plan_bands
+from backend.layout import analyze_block, plan_bands, wrap_words_for_width
 from backend.references import DEFAULT_LAYOUT_STYLE, DEFAULT_STYLE
 from backend.schema import DEFAULT_PAPER, InvalidInput, page_spec
 from backend.storage import Store
@@ -186,10 +188,90 @@ class MultiColumnRegenerationTests(unittest.TestCase):
                 for pt in s['points']:
                     self.assertTrue(0.0 <= pt['x'] <= 794.0 and 0.0 <= pt['y'] <= 1123.0)
 
+    def test_wrap_words_never_splits_long_words_and_table_keeps_cells_intact(self):
+        lines = wrap_words_for_width('Confidentiality Integrity Availability', 95.0, 14.0)
+        self.assertEqual(lines, ['Confidentiality', 'Integrity', 'Availability'])
+
+        # Security table alongside a plot must keep enough width/wrapping that no word breaks mid-word
+        spec = page_spec({
+            'layout': 'auto',
+            'blocks': [
+                {'kind': 'plot', 'expression': 'sin(x)', 'xmin': -6.28, 'xmax': 6.28, 'ymin': -1.2, 'ymax': 1.2, 'labels': True},
+                {'kind': 'table', 'headers': ['Threat', 'Impact', 'Mitigation'], 'rows': [
+                    ['Exposure', 'Confidentiality', 'Access Control'],
+                    ['Masquerade', 'Integrity', 'MFA and Hashing'],
+                    ['Obstruction', 'Availability', 'Rate Limiting'],
+                ]},
+            ],
+        })
+        bands = plan_bands(spec, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE)
+        tbl_prof = analyze_block(1, spec['blocks'][1], DEFAULT_PAPER, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE)
+        self.assertGreaterEqual(tbl_prof.min_w, 240.0)
+        self.assertTrue(len(bands) >= 1)
+
     def test_composer_schema_exposes_spatial_layout(self):
         self.assertIn('layout', composer.FORMAT['properties'])
         self.assertIn('layout', composer.FORMAT['properties']['blocks']['items']['properties'])
         self.assertIn('layout.group', composer.SYSTEM)
+
+    def test_caption_lead_in_sets_keep_with_next_and_math_wrap_keeps_inline_latex_intact(self):
+        lines = wrap_words_for_width('Compute $x^2 + 1$ for all values', 110.0, 14.0)
+        self.assertTrue(any('$x^2 + 1$' in ln for ln in lines))
+        spec = page_spec({
+            'layout': 'flow',
+            'blocks': [
+                {'kind': 'text', 'text': 'Example 1:'},
+                {'kind': 'math', 'latex': r'\frac{1}{2} + x'},
+            ],
+        })
+        bands = plan_bands(spec, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE)
+        self.assertTrue(bands[0].keep_with_next)
+
+    def test_extended_shapes_multicurve_plot_and_math_table_render_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            profile = {
+                'id': store.new_id(), 'name': 'Shapes', 'revision': 1, 'references': [],
+                'motionSource': 'inferred', 'style': DEFAULT_STYLE, 'symbols': {},
+            }
+            spec = page_spec({
+                'layout': 'compact',
+                'blocks': [
+                    {
+                        'kind': 'diagram',
+                        'elements': [
+                            {'shape': 'square', 'x': 10, 'y': 10, 'width': 60, 'height': 60, 'fill': 'hatch', 'label': 'S'},
+                            {'shape': 'right_triangle', 'x': 90, 'y': 10, 'width': 70, 'height': 60, 'label': 'ABC'},
+                            {'shape': 'cube', 'x': 180, 'y': 10, 'width': 60, 'height': 60},
+                            {'shape': 'cylinder', 'x': 260, 'y': 10, 'width': 50, 'height': 70},
+                            {'shape': 'number_line', 'x': 10, 'y': 100, 'width': 260, 'height': 40, 'min': -2, 'max': 2},
+                        ],
+                    },
+                    {
+                        'kind': 'plot',
+                        'expression': '',
+                        'expressions': [
+                            {'expression': 'sin(x)', 'label': 'sin'},
+                            {'expression': 'cos(x)', 'label': 'cos', 'style': 'dashed'},
+                        ],
+                        'xmin': -3.14, 'xmax': 3.14, 'ymin': -1.2, 'ymax': 1.2,
+                        'grid': True, 'arrows': True, 'labels': True,
+                        'xLabel': 't', 'yLabel': 'f(t)',
+                        'shade': [{'xmin': 0.0, 'xmax': 1.5, 'exprIndex': 0}],
+                    },
+                    {
+                        'kind': 'table',
+                        'headers': ['Item', 'Value'],
+                        'rows': [['Area', '12.5'], ['Radius', '2.0']],
+                        'footer': ['Total', '14.5'],
+                        'columnAlign': ['left', 'center'],
+                    },
+                ],
+            })
+            fake_pen = lambda _s, content, _seed, _cb: np.array([[0.0, 0.0, 1.0]] + [[2.0, -3.0, 0.0], [2.0, 3.0, 0.0], [1.5, 0.0, 1.0]] * max(1, len(content)), dtype=np.float32)
+            with patch.object(Builder, '_run_pen', fake_pen):
+                pages, _, _ = Builder(store, profile, spec, seed=11).build()
+            self.assertGreater(len(pages[0]['strokes']), 20)
 
 
 if __name__ == '__main__':

@@ -1,8 +1,8 @@
 # Project Sync State
 
-- **Repo / Remote:** `local`
+- **Repo / Remote:** `https://github.com/timsurrealedu/NaturalHandwriting.git`
 - **Primary OS:** `Either`
-- **Last Edited On:** `Arch` (`2026-12-16`)
+- **Last Edited On:** `Arch` (`2026-12-24`)
 - **Branch:** `main`
-- **Git Status:** `clean (V14 + reusable cross-project CLI/skill)`
-- **Next / Notes:** `V14 hardening + cross-project CLI (scripts/render_handwriting.py) and SkillGate-linked optional skill (skills/natural-handwriting/SKILL.md -> ArchWindows/skills-optional/natural-handwriting/SKILL.md) complete and verified with 61 Python tests, 4 Vitest tests, npm run build, 4 Playwright tests, verify_model.py, V14 E2E QA, and showcase notebooks.`
+- **Git Status:** `pushed (V15-V21 hardening, Copywrite V19, punctuation/sizing/descender fixes)`
+- **Next / Notes:** `V21 trained on Colab T4 (1,250 steps, comp 0.2293 -> 0.2256, ok=True on all 10 splits), deployed to all 5 local checkpoint paths (gitignored), and verified with 94 Python tests, 4 Vitest tests, npm run build, git diff --check, clean backend/neural.py, and NaturalHandwriting-V21-Showcase.png (546 strokes, 1 page) + 5 zoom crops.`

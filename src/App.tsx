@@ -34,6 +34,7 @@ export default function App() {
   const [profileDialog, setProfileDialog] = useState(false);
   const [profileName, setProfileName] = useState('My handwriting');
   const [variation, setVariation] = useState(0.65);
+  const [penWidth, setPenWidth] = useState(1.15);
   const [tableBorders, setTableBorders] = useState<'open' | 'full' | 'horizontal' | 'minimal'>('open');
   const [treeOrientation, setTreeOrientation] = useState<'top-down' | 'left-right'>('top-down');
   const [treeNodeShape, setTreeNodeShape] = useState<'none' | 'underline' | 'box' | 'pill' | 'circle'>('underline');
@@ -46,10 +47,11 @@ export default function App() {
   useEffect(() => {
     setProfileName(profile?.name || 'My handwriting');
     setVariation(profile?.style.variation ?? 0.65);
+    setPenWidth(profile?.style.width ?? 1.15);
     setTableBorders(profile?.layoutStyle?.table_borders ?? 'open');
     setTreeOrientation(profile?.layoutStyle?.tree_orientation ?? 'top-down');
     setTreeNodeShape(profile?.layoutStyle?.tree_node_shape ?? 'underline');
-  }, [profile?.id, profile?.name, profile?.style.variation, profile?.layoutStyle?.table_borders, profile?.layoutStyle?.tree_orientation, profile?.layoutStyle?.tree_node_shape]);
+  }, [profile?.id, profile?.name, profile?.style.variation, profile?.style.width, profile?.layoutStyle?.table_borders, profile?.layoutStyle?.tree_orientation, profile?.layoutStyle?.tree_node_shape]);
 
   const connect = useCallback(async (code?: string) => {
     setConnecting(true); setError('');
@@ -203,13 +205,14 @@ export default function App() {
                 <details className="profile-options"><summary>Profile & layout options</summary>
                   <label>Profile name<input value={profileName} maxLength={100} onChange={event => setProfileName(event.target.value)} /></label>
                   <label>Natural randomness ({Math.round(variation * 100)}%)<input type="range" min="0" max="1.8" step="0.05" value={variation} onChange={event => setVariation(Number(event.target.value))} /></label>
+                  <label>Pen thickness ({penWidth.toFixed(2)}×)<input type="range" min="0.4" max="2.2" step="0.05" value={penWidth} onChange={event => setPenWidth(Number(event.target.value))} /></label>
                   <div className="field-grid">
                     <label>Default table style<select value={tableBorders} onChange={event => setTableBorders(event.target.value as typeof tableBorders)}><option value="open">Open cross-bars</option><option value="full">Full grid</option><option value="horizontal">Horizontal rules</option><option value="minimal">Header line only</option></select></label>
                     <label>Default tree flow<select value={treeOrientation} onChange={event => setTreeOrientation(event.target.value as typeof treeOrientation)}><option value="top-down">Top-down</option><option value="left-right">Left-to-right</option></select></label>
                   </div>
                   <label>Default tree node<select value={treeNodeShape} onChange={event => setTreeNodeShape(event.target.value as typeof treeNodeShape)}><option value="underline">Underline</option><option value="none">Plain text</option><option value="box">Box</option><option value="pill">Pill</option><option value="circle">Circle</option></select></label>
                   <div className="button-row">
-                    <button disabled={!!busy || generating} onClick={async () => { setBusy('rename'); try { updateProfile(await api<Profile>(`/profiles/${profile.id}`, { name: profileName, style: { variation }, layoutStyle: { table_borders: tableBorders, tree_orientation: treeOrientation, tree_node_shape: treeNodeShape } }, 'PATCH')); } catch (reason) { setError(message(reason)); } finally { setBusy(''); } }}>Save name & style</button>
+                    <button disabled={!!busy || generating} onClick={async () => { setBusy('rename'); try { updateProfile(await api<Profile>(`/profiles/${profile.id}`, { name: profileName, style: { variation, width: penWidth }, layoutStyle: { table_borders: tableBorders, tree_orientation: treeOrientation, tree_node_shape: treeNodeShape } }, 'PATCH')); } catch (reason) { setError(message(reason)); } finally { setBusy(''); } }}>Save name & style</button>
                     <button disabled={!!busy || generating} onClick={() => { void download(`/profiles/${profile.id}/backup`, profile.name + '.nhprofile').catch(reason => setError(message(reason))); }}>Back up profile</button>
                     <button disabled={!!busy || generating || !profile.references.length} onClick={() => { void download(`/profiles/${profile.id}/colab-bundle`, profile.name + '-colab-bundle.zip').catch(reason => setError(message(reason))); }}>Export Colab dataset</button>
                   </div>

@@ -70,6 +70,8 @@ run parity verification, and prepare local Ollama `qwen3-vl:4b`.
 For manual development launches, set `NATURAL_HANDWRITING_DATA` to a task-local
 directory under `.local/` so experiments do not touch the user's normal data.
 Launch with `scripts/launch.ps1` or `bash scripts/launch.sh`; LAN access is opt-in.
+CLI batch rendering (`scripts/render_handwriting.py`) defaults to Colab GPU
+(`--backend colab`) with automatic local fallback (`--backend local`).
 
 Run checks appropriate to the change:
 

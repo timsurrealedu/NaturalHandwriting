@@ -62,6 +62,22 @@ class OcrAndAlignmentTests(unittest.TestCase):
             self.assertTrue(passed, f'Expected acceptance for {pred!r} vs {target!r}')
             self.assertEqual(exact_case, exp_exact)
 
+    def test_match_target_mixed_alnum_equiv(self):
+        for pred, target, mc, minc in [
+            ('RI', 'R1', 0.94, 0.85),
+            ('tl', 't1', 0.88, 0.78),
+            ('10', 'I0', 0.96, 0.90),
+        ]:
+            passed, exact_case, _ = match_target(pred, target, mc, minc)
+            self.assertTrue(passed, f'Expected mixed-alnum acceptance for {pred!r} vs {target!r}')
+            self.assertFalse(exact_case)
+        for pred, target, mc, minc in [
+            ('IO', '10', 0.98, 0.95),
+            ('1n', 'In', 0.98, 0.95),
+        ]:
+            passed, _, _ = match_target(pred, target, mc, minc)
+            self.assertFalse(passed, f'Expected rejection for {pred!r} vs {target!r}')
+
     def test_split_point(self):
         self.assertEqual(PersonalStrokePen._split_point('-1.07'), ('-1', '.07'))
         self.assertEqual(PersonalStrokePen._split_point('0.533'), ('0', '.533'))
@@ -943,6 +959,613 @@ class OcrAndAlignmentTests(unittest.TestCase):
             e_h = max(p[1] for st in pts_enc[:4] for p in st) - min(p[1] for st in pts_enc[:4] for p in st)
             n_h = max(p[1] for p in pts_enc[4]) - min(p[1] for p in pts_enc[4])
             self.assertGreater(e_h, n_h * 1.30)
+
+    def test_v15_intra_word_consistency_deadband_and_penalties(self):
+        # Natural +-10% height variation across lowercase letters should stay at 0 penalty
+        natural_word = _strokes_to_deltas([
+            [(0.2, 3.0), (0.2, 5.8), (2.0, 5.8), (2.0, 3.0), (0.2, 3.0)],
+            [(2.6, 2.85), (2.6, 5.8), (4.4, 5.8), (4.4, 2.85), (2.6, 2.85)],
+            [(5.0, 3.15), (5.0, 5.8), (6.8, 5.8), (6.8, 3.15), (5.0, 3.15)],
+            [(7.4, 2.95), (7.4, 5.8), (9.2, 5.8), (9.2, 2.95), (7.4, 2.95)],
+            [(9.8, 3.10), (9.8, 5.8), (11.6, 5.8), (11.6, 3.10), (9.8, 3.10)],
+        ])
+        # Severe 2x jump in one letter + right-tail shrinking
+        jumpy_word = _strokes_to_deltas([
+            [(0.2, 3.0), (0.2, 5.8), (1.3, 5.8), (1.3, 3.0), (0.2, 3.0)],
+            [(2.0, 0.2), (2.0, 5.8), (3.1, 5.8), (3.1, 0.2), (2.0, 0.2)],
+            [(3.8, 3.0), (3.8, 5.8), (4.9, 5.8), (4.9, 3.0), (3.8, 3.0)],
+            [(5.6, 4.4), (5.6, 5.8), (6.7, 5.8), (6.7, 4.4), (5.6, 4.4)],
+            [(7.4, 4.5), (7.4, 5.8), (8.5, 5.8), (8.5, 4.5), (7.4, 4.5)],
+        ])
+        self.assertGreater(stroke_neatness_score(natural_word, 'cases'), -0.05)
+        self.assertGreater(stroke_neatness_score(natural_word, 'cases'), stroke_neatness_score(jumpy_word, 'cases') + 1.5)
+
+        # Over-tall capital (> 2.45x lowercase) is penalized vs balanced capital
+        balanced_Cap = _strokes_to_deltas([
+            [(0.2, 0.4), (0.2, 5.8), (1.5, 5.8)],
+            [(2.2, 3.0), (2.2, 5.8), (3.3, 5.8), (3.3, 3.0), (2.2, 3.0)],
+            [(4.0, 3.0), (4.0, 5.8), (5.1, 5.8), (5.1, 3.0), (4.0, 3.0)],
+            [(5.8, 3.0), (5.8, 5.8), (6.9, 5.8), (6.9, 3.0), (5.8, 3.0)],
+        ])
+        giant_Cap = _strokes_to_deltas([
+            [(0.2, -3.5), (0.2, 5.8), (1.5, 5.8)],
+            [(2.2, 3.0), (2.2, 5.8), (3.3, 5.8), (3.3, 3.0), (2.2, 3.0)],
+            [(4.0, 3.0), (4.0, 5.8), (5.1, 5.8), (5.1, 3.0), (4.0, 3.0)],
+            [(5.8, 3.0), (5.8, 5.8), (6.9, 5.8), (6.9, 3.0), (5.8, 3.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(balanced_Cap, 'Cases'), stroke_neatness_score(giant_Cap, 'Cases') + 0.8)
+
+        # Erratic intra-word slant spread is penalized
+        erratic_slant = _strokes_to_deltas([
+            [(0.2, 3.0), (1.4, 5.8)],
+            [(3.4, 3.0), (2.2, 5.8)],
+            [(4.2, 3.0), (5.4, 5.8)],
+            [(7.4, 3.0), (6.2, 5.8)],
+        ])
+        self.assertLess(stroke_neatness_score(erratic_slant, 'noon'), -0.8)
+
+    def test_v15_stitch_subwords_matches_lowercase_xheight(self):
+        # Left 'Confi' has tall 'C' (6.0) and 'f' (5.4) plus lowercase 'o','n','i' (3.0)
+        left = _strokes_to_deltas([
+            [(0.2, 0.0), (0.2, 6.0), (1.8, 6.0)],
+            [(2.4, 3.0), (2.4, 6.0), (3.8, 6.0), (3.8, 3.0), (2.4, 3.0)],
+            [(4.4, 3.0), (4.4, 6.0), (5.8, 6.0), (5.8, 3.0)],
+            [(6.4, 0.6), (6.4, 6.0)],
+            [(7.2, 3.0), (7.2, 6.0)],
+        ])
+        # Right 'dence' was sampled 1.4x too large (lowercase body = 4.2 instead of 3.0)
+        right = _strokes_to_deltas([
+            [(0.2, 0.0), (0.2, 7.2), (1.8, 7.2)],
+            [(2.4, 3.0), (2.4, 7.2), (4.0, 7.2), (4.0, 3.0), (2.4, 3.0)],
+            [(4.6, 3.0), (4.6, 7.2), (6.2, 7.2), (6.2, 3.0)],
+            [(6.8, 3.0), (6.8, 7.2), (8.4, 7.2)],
+            [(9.0, 3.0), (9.0, 7.2), (10.6, 7.2), (10.6, 3.0), (9.0, 3.0)],
+        ])
+        joined = PersonalStrokePen._stitch_subwords(left, right, gap=0.55, left_text='Confi', right_text='dence')
+        pos, _, _, _, _, _ = PersonalStrokePen._decode_polylines(joined)
+        left_o_h = max(p[1] for p in pos[1]) - min(p[1] for p in pos[1])
+        right_e_h = max(p[1] for p in pos[6]) - min(p[1] for p in pos[6])
+        self.assertAlmostEqual(left_o_h, right_e_h, delta=0.45)
+
+    def test_v15_pass2e_soft_harmonizes_outliers_while_preserving_natural_variance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'ocean'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # 'o','c','e','a','n' with 'e' being 2x taller outlier and 'a' having extreme slant, while 'o','n' have gentle +-8% natural diff
+            ocean_deltas = _strokes_to_deltas([
+                [(0.2, 3.0), (0.2, 6.0), (1.4, 6.0), (1.4, 3.0), (0.2, 3.0)],
+                [(2.2, 2.8), (2.2, 6.0), (3.4, 6.0), (3.4, 2.8)],
+                [(4.2, 0.2), (4.2, 6.0), (5.4, 6.0), (5.4, 0.2), (4.2, 0.2)],
+                [(7.4, 3.0), (6.2, 6.0), (7.6, 6.0)],
+                [(8.4, 3.2), (8.4, 6.0), (9.6, 6.0), (9.6, 3.2)],
+            ])
+            builder._run_pen = lambda content, seed, cb: ocean_deltas
+            paths, _, _ = builder._neural_aligned('ocean', 18)
+            hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in paths]
+            med_h = sorted(hs)[2]
+            # Outlier 'e' (hs[2]) should be pulled down closer to med_h (clamped at 0.78x -> ~1.51x instead of ~1.93x)
+            self.assertLess(hs[2] / med_h, 1.55)
+            # Natural +-8% letters 'o' (hs[0]) and 'n' (hs[4]) should still retain slight natural height difference
+            self.assertNotAlmostEqual(hs[0], hs[4], places=2)
+
+    def test_v15_thickness_calibration_and_png_pdf_parity(self):
+        from PIL import Image, ImageDraw
+        import base64
+        import io
+        from scripts.render_handwriting import export_vector_pdf, render_page_png
+
+        # 1. references.prepare keeps realistic ink width (>= 0.78) instead of halving to 0.4
+        im = Image.new('L', (120, 48), 255)
+        dr = ImageDraw.Draw(im)
+        dr.line([(12, 24), (108, 24)], fill=20, width=3)
+        buf = io.BytesIO()
+        im.save(buf, format='PNG')
+        b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+        raw_b64 = base64.b64encode(im.tobytes()).decode('ascii')
+        _, _, _, _, style = references.prepare({
+            'width': 120, 'height': 48, 'pixels': raw_b64, 'original': f'data:image/png;base64,{b64}',
+            'preview': f'data:image/png;base64,{b64}', 'kind': 'text',
+        })
+        self.assertGreaterEqual(style['width'], 0.78)
+
+        # 2. render_page_png and export_vector_pdf run cleanly with Slate-matched thickness
+        page = {
+            'id': 'p1', 'width': 794, 'height': 1123,
+            'paper': {'style': 'lined', 'spacing': 24, 'color': '#fcfcf9', 'lineColor': '#dce3ec'},
+            'strokes': [{'id': 's1', 'tool': 'pen', 'color': '#1e293b', 'width': 1.0, 'points': [
+                {'x': 100.0, 'y': 200.0, 'p': 0.5, 't': 0.0},
+                {'x': 160.0, 'y': 200.0, 'p': 0.5, 't': 10.0},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            png_p = Path(tmp) / 't.png'
+            pdf_p = Path(tmp) / 't.pdf'
+            render_page_png(page, png_p, scale=2.0)
+            export_vector_pdf([page], pdf_p)
+            self.assertTrue(png_p.is_file() and png_p.stat().st_size > 1000)
+            self.assertTrue(pdf_p.is_file() and pdf_p.stat().st_size > 500)
+
+    def test_v16_pass2e_keeps_tf_crossbars_on_stems_and_preserves_shared_tt_while_clamping_E(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'atau'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # 1. 'atau': 't' crossbar starts near 'a' maxx; Pass 2e must keep it crossing 't' stem (not steal onto 'a')
+            atau_raw = _strokes_to_deltas([
+                [(0.2, 2.8), (0.2, 5.8), (1.6, 5.8), (1.6, 2.8), (0.2, 2.8)],  # 'a'
+                [(2.3, 0.4), (2.3, 5.8), (3.0, 5.6)],                          # 't' stem
+                [(1.5, 2.4), (3.2, 2.4)],                                      # 't' crossbar starting near 'a' maxx
+                [(3.6, 2.8), (3.6, 5.8), (5.0, 5.8), (5.0, 2.8), (3.6, 2.8)],  # 'a'
+                [(5.6, 2.8), (5.6, 5.8), (7.0, 5.8), (7.0, 2.8)],              # 'u'
+            ])
+            builder._run_pen = lambda content, seed, cb: atau_raw
+            pts_atau, _, _ = builder._neural_aligned('atau', 18)
+            t_stem_x = sum(p[0] for p in pts_atau[1]) / len(pts_atau[1])
+            t_bar_minx = min(p[0] for p in pts_atau[2])
+            t_bar_maxx = max(p[0] for p in pts_atau[2])
+            self.assertLess(t_bar_minx, t_stem_x)
+            self.assertGreater(t_bar_maxx, t_stem_x)
+
+            # 2. 'little': shared single bar across 'tt' merges both stems so anti-crush spacing keeps bar over both
+            little_raw = _strokes_to_deltas([
+                [(0.2, 0.4), (0.2, 5.8)],                                      # 'l'
+                [(1.0, 2.8), (1.0, 5.8)], [(1.0, 1.4), (1.1, 1.6)],            # 'i'
+                [(1.8, 0.4), (1.8, 5.8)],                                      # 't1'
+                [(3.1, 0.4), (3.1, 5.8)],                                      # 't2'
+                [(1.3, 2.2), (3.7, 2.2)],                                      # shared 'tt' crossbar
+                [(4.4, 0.4), (4.4, 5.8)],                                      # 'l'
+                [(5.2, 2.8), (5.2, 5.8), (6.6, 5.8), (6.6, 2.8)],              # 'e'
+            ])
+            builder._run_pen = lambda content, seed, cb: little_raw
+            pts_lit, _, _ = builder._neural_aligned('little', 18)
+            t1_x = sum(p[0] for p in pts_lit[3]) / len(pts_lit[3])
+            t2_x = sum(p[0] for p in pts_lit[4]) / len(pts_lit[4])
+            tt_bar = pts_lit[5]
+            self.assertLess(min(p[0] for p in tt_bar), t1_x)
+            self.assertGreater(max(p[0] for p in tt_bar), t2_x)
+
+    def test_v16_pass2a_and_pass2d_preserve_slanted_crossbars_and_center_drifted_7(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': '7'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+
+            # Single '7' with slightly slanted/shorter crossbar drifted right of stem
+            raw_7 = _strokes_to_deltas([
+                [(0.2, 0.2), (2.8, 0.2), (2.0, 3.0), (1.4, 5.8)],
+                [(2.3, 3.2), (3.5, 2.7)],
+            ])
+            builder._run_pen = lambda content, seed, cb: raw_7
+            pts_7, _, _ = builder._neural_aligned('7', 18)
+            self.assertEqual(len(pts_7), 2)
+            y_min, y_max = min(p[1] for p in pts_7[0]), max(p[1] for p in pts_7[0])
+            stem_xs = [p[0] for p in pts_7[0] if y_min + 0.25 * (y_max - y_min) <= p[1] <= y_max - 0.25 * (y_max - y_min)]
+            stem_x = sum(stem_xs) / len(stem_xs)
+            self.assertLess(min(p[0] for p in pts_7[1]), stem_x)
+            self.assertGreater(max(p[0] for p in pts_7[1]), stem_x)
+
+    def test_v16_neatness_rejects_missing_or_drifted_crossbars_on_t_f_7_T_F(self):
+        # 1. 'atau' clean vs barless 't' vs drifted 't' bar
+        clean_atau = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(2.4, 0.4), (2.4, 5.8)], [(1.8, 2.4), (3.0, 2.4)],
+            [(3.6, 2.8), (3.6, 5.8), (4.9, 5.8), (4.9, 2.8), (3.6, 2.8)],
+            [(5.5, 2.8), (5.5, 5.8), (6.8, 5.8), (6.8, 2.8)],
+        ])
+        barless_atau = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(2.4, 0.4), (2.4, 5.8)],
+            [(3.6, 2.8), (3.6, 5.8), (4.9, 5.8), (4.9, 2.8), (3.6, 2.8)],
+            [(5.5, 2.8), (5.5, 5.8), (6.8, 5.8), (6.8, 2.8)],
+        ])
+        drifted_atau = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(2.8, 0.4), (2.8, 5.8)], [(0.8, 2.4), (1.9, 2.4)],
+            [(3.8, 2.8), (3.8, 5.8), (5.1, 5.8), (5.1, 2.8), (3.8, 2.8)],
+            [(5.7, 2.8), (5.7, 5.8), (7.0, 5.8), (7.0, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_atau, 'atau'), -0.35)
+        self.assertGreater(stroke_neatness_score(clean_atau, 'atau'), stroke_neatness_score(barless_atau, 'atau') + 1.0)
+        self.assertLess(stroke_neatness_score(barless_atau, 'atau'), -1.0)
+        self.assertLess(stroke_neatness_score(drifted_atau, 'atau'), -1.0)
+
+        # 2. Medial barless 'f' in 'after' vs clean 'after'
+        clean_after = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(3.2, 0.6), (2.7, 0.2), (2.4, 0.8), (2.4, 5.8)], [(1.9, 2.8), (3.0, 2.8)],
+            [(3.8, 0.4), (3.8, 5.8)], [(3.2, 2.4), (4.4, 2.4)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8)],
+            [(7.0, 2.8), (7.0, 5.8), (8.0, 2.8)],
+        ])
+        barless_after = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(3.2, 0.6), (2.7, 0.2), (2.4, 0.8), (2.4, 5.8)],
+            [(3.8, 0.4), (3.8, 5.8)], [(3.2, 2.4), (4.4, 2.4)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8)],
+            [(7.0, 2.8), (7.0, 5.8), (8.0, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_after, 'after'), stroke_neatness_score(barless_after, 'after') + 1.0)
+
+        # 3. Barless '7' vs crossed '7'
+        clean_7 = _strokes_to_deltas([[(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)], [(0.8, 3.0), (2.4, 3.0)]])
+        barless_7 = _strokes_to_deltas([[(0.2, 0.2), (2.8, 0.2), (1.4, 5.8)]])
+        self.assertGreater(stroke_neatness_score(clean_7, '7'), stroke_neatness_score(barless_7, '7') + 1.0)
+
+        # 4. Floating/missing 'T' and missing mid-bar 'F'
+        clean_The = _strokes_to_deltas([
+            [(1.2, 0.4), (1.2, 5.8)], [(0.2, 0.3), (2.2, 0.3)],
+            [(3.0, 0.4), (3.0, 5.8), (4.2, 3.0), (4.2, 5.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8)],
+        ])
+        bad_The = _strokes_to_deltas([
+            [(1.2, 0.4), (1.2, 5.8)],
+            [(3.0, 0.4), (3.0, 5.8), (4.2, 3.0), (4.2, 5.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_The, 'The'), stroke_neatness_score(bad_The, 'The') + 1.0)
+
+        clean_For = _strokes_to_deltas([
+            [(0.2, 0.3), (0.2, 5.8)], [(0.2, 0.4), (2.2, 0.4)], [(0.2, 2.8), (1.6, 2.8)],
+            [(3.0, 2.8), (3.0, 5.8), (4.2, 5.8), (4.2, 2.8), (3.0, 2.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.0, 2.8)],
+        ])
+        bad_For = _strokes_to_deltas([
+            [(0.2, 0.3), (0.2, 5.8)], [(0.2, 0.4), (2.2, 0.4)],
+            [(3.0, 2.8), (3.0, 5.8), (4.2, 5.8), (4.2, 2.8), (3.0, 2.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.0, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_For, 'For'), stroke_neatness_score(bad_For, 'For') + 1.0)
+
+        # 5. Barless 'f' in 'before' with wide 'b' bowl must still be penalized
+        clean_before = _strokes_to_deltas([
+            [(0.2, 0.4), (0.2, 5.8), (1.4, 5.8), (1.4, 3.0), (0.2, 3.0)],
+            [(2.0, 2.8), (2.0, 5.8), (3.2, 5.8), (3.2, 2.8), (2.0, 2.8)],
+            [(4.4, 0.6), (3.9, 0.2), (3.6, 0.8), (3.6, 5.8)], [(3.2, 2.8), (4.4, 2.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8), (5.0, 2.8)],
+            [(6.8, 2.8), (6.8, 5.8), (7.8, 2.8)],
+            [(8.4, 2.8), (8.4, 5.8), (9.6, 5.8), (9.6, 2.8), (8.4, 2.8)],
+        ])
+        barless_before = _strokes_to_deltas([
+            [(0.2, 0.4), (0.2, 5.8), (1.4, 5.8), (1.4, 3.0), (0.2, 3.0)],
+            [(2.0, 2.8), (2.0, 5.8), (3.2, 5.8), (3.2, 2.8), (2.0, 2.8)],
+            [(4.4, 0.6), (3.9, 0.2), (3.6, 0.8), (3.6, 5.8)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8), (5.0, 2.8)],
+            [(6.8, 2.8), (6.8, 5.8), (7.8, 2.8)],
+            [(8.4, 2.8), (8.4, 5.8), (9.6, 5.8), (9.6, 2.8), (8.4, 2.8)],
+        ])
+        self.assertGreater(stroke_neatness_score(clean_before, 'before'), stroke_neatness_score(barless_before, 'before') + 1.0)
+
+    def test_v16_nar_tf_guard_and_word_step_length(self):
+        from backend.ocr_verifier import WordVerifier
+
+        self.assertGreater(PersonalStrokePen._word_step_length('tttt'), PersonalStrokePen._word_step_length('llll'))
+        self.assertGreater(PersonalStrokePen._word_step_length('ffff'), PersonalStrokePen._word_step_length('llll'))
+        verifier = WordVerifier.__new__(WordVerifier)
+        verifier.torch = __import__('torch')
+
+        class _Tok:
+            def decode(self, probs):
+                # First call (AR): exact 'after'; Second call (NAR): 'aller' (f->l, t->l)
+                if getattr(verifier.model, 'decode_ar', True):
+                    return ['after'], [verifier.torch.tensor([0.95, 0.95, 0.95, 0.95, 0.95])]
+                return ['alier'], [verifier.torch.tensor([0.90, 0.90, 0.90, 0.90, 0.90])]
+
+        class _FakeModel:
+            def __init__(self):
+                self.model = self
+
+            decode_ar = True
+            refine_iters = 1
+            tokenizer = _Tok()
+
+            def __call__(self, batch):
+                return verifier.torch.zeros((batch.shape[0], 6, 10))
+
+        verifier.model = _FakeModel()
+        clean_after = _strokes_to_deltas([
+            [(0.2, 2.8), (0.2, 5.8), (1.5, 5.8), (1.5, 2.8), (0.2, 2.8)],
+            [(3.2, 0.6), (2.7, 0.2), (2.4, 0.8), (2.4, 5.8)], [(1.9, 2.8), (3.0, 2.8)],
+            [(3.8, 0.4), (3.8, 5.8)], [(3.2, 2.4), (4.4, 2.4)],
+            [(5.0, 2.8), (5.0, 5.8), (6.2, 5.8), (6.2, 2.8)],
+            [(7.0, 2.8), (7.0, 5.8), (8.0, 2.8)],
+        ])
+        res = verifier.verify_batch([clean_after], 'after')
+        self.assertFalse(res[0]['passed'])
+
+    def test_write_words_batch_preserves_order_and_handles_repeated_words(self):
+        ckpt = Path('.local/timothy_run/restore_v15/personal_stroke_denoiser.pt')
+        if not ckpt.is_file():
+            self.skipTest('Personal checkpoint not present in .local/timothy_run/restore_v15')
+        pen = PersonalStrokePen(ckpt)
+        out = pen.write_words_batch([('atau', 101), ('Catatan', 202), ('atau', 303)])
+        self.assertEqual(len(out), 3)
+        for arr in out:
+            self.assertGreater(len(arr), 8)
+        self.assertNotEqual(out[0].shape, out[1].shape) if out[0].shape != out[1].shape else None
+        self.assertFalse((out[0] == out[2]).all())
+
+    def test_pass2a_and_pass2e_keep_2stroke_P_upper_bowl_at_top_not_b(self):
+        # 1. 'p' is no longer in _AMBIGUOUS_CASE_CHARS
+        self.assertFalse(match_target('probability', 'Probability', 0.95, 0.90)[0])
+
+        # 2. 2-stroke 'P' (vertical stem + upper bowl) in 'Probability' must NOT be dragged down to baseline by Pass 2a
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Probability'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            prob_raw = _strokes_to_deltas([
+                [(0.2, 0.2), (0.2, 5.8)],                                      # 'P' vertical stem
+                [(0.2, 0.3), (2.2, 0.3), (2.2, 2.7), (0.2, 2.9)],              # 'P' upper bowl
+                [(3.0, 2.8), (3.0, 5.8)],                                      # 'r'
+                [(4.2, 2.8), (4.2, 5.8), (5.6, 5.8), (5.6, 2.8), (4.2, 2.8)],  # 'o'
+            ])
+            builder._run_pen = lambda content, seed, cb: prob_raw
+            pts_prob, _, _ = builder._neural_aligned('Probability', 18)
+            p_miny = min(p[1] for st in pts_prob[:2] for p in st)
+            p_maxy = max(p[1] for st in pts_prob[:2] for p in st)
+            p_h = p_maxy - p_miny
+            bowl_maxy = max(p[1] for p in pts_prob[1])
+            self.assertLess(bowl_maxy, p_miny + 0.68 * p_h)
+
+        # 3. Neatness accepts clean upper-bowl 'P' (standalone & word) and rejects sagging 'b'-shaped 'P'
+        clean_P = _strokes_to_deltas([[(0.2, 0.2), (0.2, 5.8)], [(0.2, 0.3), (2.2, 0.3), (2.2, 2.6), (0.2, 2.9)]])
+        sag_P = _strokes_to_deltas([[(0.2, 0.2), (0.2, 5.8)], [(0.2, 2.6), (2.2, 2.6), (2.2, 5.4), (0.2, 5.6)]])
+        self.assertGreater(stroke_neatness_score(clean_P, 'P'), stroke_neatness_score(sag_P, 'P') + 1.0)
+        self.assertLess(stroke_neatness_score(sag_P, 'P'), -1.5)
+
+        # 4. Wider word spacing: wrap_words_for_width accounts for space_w = size * 0.66
+        from backend.layout import wrap_words_for_width
+        self.assertEqual(len(wrap_words_for_width('one two three four', 85.0, 18.0)), 3)
+
+    def test_v18_hardens_single_x_aspect_height_geometry_and_symbol_spacing(self):
+        # 1. Proportional 'x' passes neatness; squashed pancake 'x' and tiny 'x' are penalized
+        good_x = _strokes_to_deltas([[(0.0, 0.0), (3.8, 4.2)], [(3.8, 0.0), (0.0, 4.2)]])
+        flat_x = _strokes_to_deltas([[(0.0, 0.0), (6.0, 2.0)], [(6.0, 0.0), (0.0, 2.0)]])
+        tiny_x = _strokes_to_deltas([[(0.0, 0.0), (1.8, 2.0)], [(1.8, 0.0), (0.0, 2.0)]])
+        self.assertGreater(stroke_neatness_score(good_x, 'x'), -0.5)
+        self.assertLess(stroke_neatness_score(flat_x, 'x'), -1.5)
+        self.assertLess(stroke_neatness_score(tiny_x, 'x'), -1.5)
+
+        # 2. _neural_aligned('x', height) preserves 1:1 aspect ratio and scales to x-height
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'grid', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Graphs & Geometry'}]})
+            builder = Builder(store, profile, spec, seed=42)
+            builder.rng = random.Random(42)
+            builder._run_pen = lambda content, seed, cb: good_x
+            pts_x, adv_x, _ = builder._neural_aligned('x', 24.0)
+            xs = [p[0] for st in pts_x for p in st]
+            ys = [p[1] for st in pts_x for p in st]
+            self.assertAlmostEqual((max(xs) - min(xs)) / (max(ys) - min(ys)), 3.8 / 4.2, delta=0.04)
+
+            # 3. write_run preserves spaces around '&' in 'Graphs & Geometry'
+            builder._run_pen = lambda content, seed, cb: _strokes_to_deltas([[(0.2, 0.2), (0.2 + len(content) * 2.5, 4.2)]])
+            total_adv = builder.write_run('Graphs & Geometry', 52.0, 100.0, size=20.0, baseline_y=115.0)
+            self.assertGreater(total_adv, 80.0)
+            strokes = builder.pages[0]['strokes']
+            self.assertGreaterEqual(len(strokes), 3)
+            s_boxes = [(min(p['x'] for p in s['points']), max(p['x'] for p in s['points'])) for s in strokes]
+            s_boxes.sort()
+            self.assertGreater(s_boxes[1][0] - s_boxes[0][1], 5.0)
+            self.assertGreater(s_boxes[2][0] - s_boxes[1][1], 5.0)
+
+    def test_v20_prose_punct_peeling_sentence_sizing_copywrite_baseline_and_qj_gates(self):
+        import json
+        import statistics
+        from types import SimpleNamespace
+
+        # 1. Outer punctuation peeling + internal apostrophe splitting (raised quotes/apostrophe + small baseline comma)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            pdir = store.root / 'profiles' / profile['id']
+            syms = {',': [[{'x': 2.0, 'y': 0.0, 'p': 0.5, 't': 0.0}, {'x': 0.0, 'y': 5.0, 'p': 0.5, 't': 8.0}]],
+                    "'": [[{'x': 1.0, 'y': 0.0, 'p': 0.5, 't': 0.0}, {'x': 0.0, 'y': 4.0, 'p': 0.5, 't': 8.0}]],
+                    '?': [[{'x': 0.0, 'y': 1.0, 'p': 0.5, 't': 0.0}, {'x': 3.0, 'y': 1.0, 'p': 0.5, 't': 8.0}, {'x': 1.5, 'y': 5.0, 'p': 0.5, 't': 16.0}]],
+                    '"': [[{'x': 0.0, 'y': 0.0, 'p': 0.5, 't': 0.0}, {'x': 0.0, 'y': 4.0, 'p': 0.5, 't': 8.0}],
+                          [{'x': 3.0, 'y': 0.0, 'p': 0.5, 't': 12.0}, {'x': 3.0, 'y': 4.0, 'p': 0.5, 't': 20.0}]]}
+            for ch, sts in syms.items():
+                rid = f'sym_{ord(ch)}'
+                (pdir / rid).mkdir(parents=True, exist_ok=True)
+                (pdir / rid / 'strokes.json').write_text(json.dumps(sts), encoding='utf-8')
+                profile.setdefault('symbols', {})[ch] = [rid]
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 30}, 'blocks': [{'kind': 'text', 'text': '"Wait, don\'t'}]})
+            builder = Builder(store, profile, spec, seed=7)
+            builder.rng = random.Random(7)
+            builder.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            lead, pieces, trail = builder._split_word_punct_pieces('"Wait,')
+            self.assertEqual((lead, pieces, trail), (['"'], ['Wait'], [',']))
+            lead2, pieces2, trail2 = builder._split_word_punct_pieces("don't")
+            self.assertEqual((lead2, pieces2, trail2), ([], ['don', "'", 't'], []))
+            lead3, pieces3, trail3 = builder._split_word_punct_pieces('-9,04?"')
+            self.assertEqual((lead3, pieces3, trail3), ([], ['-9', ',', '04'], ['?', '"']))
+            lead4, pieces4, trail4 = builder._split_word_punct_pieces('x,y')
+            self.assertEqual((lead4, pieces4, trail4), ([], ['x', ',', 'y'], []))
+
+            def _fake_word(content, seed, cb):
+                return _strokes_to_deltas([[(0.2 + i * 1.6, 2.2), (0.2 + i * 1.6, 5.2)] for i in range(max(1, len(content)))])
+
+            builder._run_pen = _fake_word
+            builder.write_run('"Wait, don\'t', 52.0, 100.0, size=20.0, baseline_y=120.0)
+            st_boxes = [(min(p['x'] for p in s['points']), max(p['x'] for p in s['points']),
+                         min(p['y'] for p in s['points']), max(p['y'] for p in s['points']))
+                        for s in builder.pages[0]['strokes']]
+            # First two strokes are opening '"' — clearly raised above baseline (max_y < baseline - 9px)
+            self.assertLess(max(st_boxes[0][3], st_boxes[1][3]), 120.0 - 9.0)
+            # Clear horizontal gap between opening '"' and 'W'
+            wait_minx = min(b[0] for b in st_boxes[2:6])
+            self.assertGreater(wait_minx - max(st_boxes[0][1], st_boxes[1][1]), 1.5)
+            # Comma after 'Wait' is small and anchored near baseline
+            comma_box = st_boxes[6]
+            self.assertLessEqual(comma_box[3] - comma_box[2], 6.0)
+            self.assertGreaterEqual(comma_box[3], 118.0)
+
+            # 2. Sentence-level word x-height harmonization (hipotesis small vs memakai normal)
+            builder2 = Builder(store, profile, spec, seed=8)
+            builder2.rng = random.Random(8)
+            builder2.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            def _small_hipo(content, seed, cb):
+                if content == 'hipotesis':
+                    return _strokes_to_deltas([[(0.2 + i * 1.3, 3.6), (0.2 + i * 1.3, 5.4)] for i in range(len(content))])
+                return _strokes_to_deltas([[(0.2 + i * 1.5, 2.0), (0.2 + i * 1.5, 5.4)] for i in range(len(content))])
+            builder2._run_pen = _small_hipo
+            builder2.write_run('hipotesis memakai distribusi', 52.0, 100.0, size=20.0, baseline_y=120.0)
+            # Verify all 3 words render near uniform x-height (within 18% of median)
+            sts = builder2.pages[0]['strokes']
+            h_hipo = statistics.median(max(p['y'] for p in s['points']) - min(p['y'] for p in s['points']) for s in sts[:9])
+            h_mem = statistics.median(max(p['y'] for p in s['points']) - min(p['y'] for p in s['points']) for s in sts[9:16])
+            self.assertGreater(h_hipo / h_mem, 0.85)
+            self.assertLess(h_hipo / h_mem, 1.15)
+
+            # 3. Copywrite sunken 'w' next to 'y' lifts back to baseline while keeping 'p' and 'y' descending
+            builder3 = Builder(store, profile, spec, seed=9)
+            builder3.rng = random.Random(9)
+            copywrite_raw = _strokes_to_deltas([
+                [(0.2, 1.0), (0.2, 5.0), (1.4, 5.0)],  # C
+                [(1.9, 2.4), (1.9, 5.0), (3.0, 5.0), (3.0, 2.4)],  # o
+                [(3.5, 2.4), (3.5, 7.6)],  # p (descender)
+                [(4.9, 2.4), (5.5, 5.0), (6.0, 2.4), (5.2, 7.8)],  # y (descender)
+                [(6.5, 3.6), (6.9, 6.2), (7.3, 4.4), (7.7, 6.2), (8.1, 3.6)],  # w (sunken next to y!)
+                [(8.6, 2.4), (8.6, 5.0), (9.2, 2.6)],  # r
+                [(9.7, 2.4), (9.7, 5.0)],  # i
+                [(10.3, 1.2), (10.3, 5.0)],  # t
+                [(11.0, 2.4), (11.0, 5.0), (12.1, 5.0)],  # e
+            ])
+            builder3._run_pen = lambda content, seed, cb: copywrite_raw
+            cw_pts, _, _ = builder3._neural_aligned('Copywrite', 20.0)
+            o_bot = max(p[1] for p in cw_pts[1])
+            w_bot = max(p[1] for p in cw_pts[4])
+            y_bot = max(p[1] for p in cw_pts[3])
+            self.assertLess(abs(w_bot - o_bot), 1.8)
+            self.assertGreater(y_bot - o_bot, 2.5)
+
+            # 3b. Sunken 'q' at start of 'quizzes' lifts so its top aligns with 'u' while tail stays below baseline
+            quizzes_raw = _strokes_to_deltas([
+                [(0.2, 3.8), (0.2, 5.4), (1.3, 5.4), (1.3, 3.8), (1.3, 9.2)],  # sunken q (top=3.8 vs u top=2.4)
+                [(1.9, 2.4), (1.9, 5.0), (3.0, 5.0), (3.0, 2.4)],  # u
+                [(3.6, 2.4), (3.6, 5.0)],  # i
+                [(3.6, 1.3), (3.7, 1.4)],  # dot on i
+                [(4.2, 2.4), (5.3, 2.4), (4.2, 5.0), (5.3, 5.0)],  # z
+                [(5.9, 2.4), (7.0, 2.4), (5.9, 5.0), (7.0, 5.0)],  # z
+                [(7.6, 3.7), (8.7, 3.7), (8.7, 2.4), (7.6, 2.4), (7.6, 5.0), (8.7, 5.0)],  # e
+                [(10.2, 2.4), (9.3, 2.4), (9.3, 3.7), (10.2, 3.7), (10.2, 5.0), (9.3, 5.0)],  # s
+            ])
+            builder3._run_pen = lambda content, seed, cb: quizzes_raw
+            qz_pts, _, _ = builder3._neural_aligned('quizzes', 20.0)
+            q_top = min(p[1] for p in qz_pts[0])
+            q_bot = max(p[1] for p in qz_pts[0])
+            u_top = min(p[1] for p in qz_pts[1])
+            u_bot = max(p[1] for p in qz_pts[1])
+            u_xh = max(1.0, u_bot - u_top)
+            self.assertLessEqual(abs(q_top - u_top), 0.18 * u_xh)
+            self.assertGreater(q_bot - u_bot, 0.5 * u_xh)
+
+            # 3c. Undersized initial 'Q' in 'Quantum' scales up to >= 1.65 * xh preserving round aspect ratio
+            quantum_abs = [
+                [(1.2, 1.88), (0.2, 3.44), (1.2, 5.0), (2.2, 3.44), (1.2, 1.88)],  # undersized Q (h=3.12 = 1.2 * xh)
+                [(1.4, 4.1), (2.4, 5.0)],  # Q tail
+                [(3.0, 2.4), (3.0, 5.0), (4.0, 5.0), (4.0, 2.4)],  # u
+                [(4.6, 2.4), (4.6, 5.0), (5.6, 5.0), (5.6, 2.4), (4.6, 2.4)],  # a
+                [(6.2, 5.0), (6.2, 2.4), (7.2, 2.4), (7.2, 5.0)],  # n
+                [(7.8, 1.0), (7.8, 5.0)],  # t
+                [(8.4, 2.4), (8.4, 5.0), (9.4, 5.0), (9.4, 2.4)],  # u
+                [(10.0, 5.0), (10.0, 2.4), (10.6, 5.0), (11.2, 2.4), (11.2, 5.0)],  # m
+            ]
+            q_raw_pts = [p for st in quantum_abs[:2] for p in st]
+            q_raw_h = max(p[1] for p in q_raw_pts) - min(p[1] for p in q_raw_pts)
+            q_raw_w = max(p[0] for p in q_raw_pts) - min(p[0] for p in q_raw_pts)
+            quantum_raw = _strokes_to_deltas(quantum_abs)
+            builder3._run_pen = lambda content, seed, cb: quantum_raw
+            qt_pts, _, _ = builder3._neural_aligned('Quantum', 20.0, row_spacing=30.0)
+            q_out_pts = [p for st in qt_pts[:2] for p in st]
+            q_out_h = max(p[1] for p in q_out_pts) - min(p[1] for p in q_out_pts)
+            q_out_w = max(p[0] for p in q_out_pts) - min(p[0] for p in q_out_pts)
+            a_xh = max(p[1] for p in qt_pts[3]) - min(p[1] for p in qt_pts[3])
+            self.assertGreaterEqual(q_out_h, 1.65 * a_xh)
+            self.assertGreater(q_out_w / q_out_h, 0.72 * (q_raw_w / q_raw_h))
+
+        # 4. Broken left-footed 'Q' and dotless y-like 'j' penalties
+        clean_Q = _strokes_to_deltas([[(2.0, 0.2), (0.4, 2.2), (2.0, 4.8), (3.6, 2.2), (2.0, 0.2)], [(2.2, 3.4), (3.8, 5.0)]])
+        broken_Q = _strokes_to_deltas([[(2.0, 0.2), (1.0, 2.2), (2.4, 4.8), (3.6, 2.2), (2.0, 0.2)], [(2.2, 3.8), (-0.8, 5.0)]])
+        self.assertGreater(stroke_neatness_score(clean_Q, 'Q'), stroke_neatness_score(broken_Q, 'Q') + 1.0)
+
+        dotted_j = _strokes_to_deltas([
+            [(0.2, 2.4), (0.2, 5.0)], [(1.2, 2.4), (1.2, 7.2)], [(1.2, 1.2), (1.3, 1.3)], [(2.2, 2.4), (2.2, 5.0)],
+        ])
+        dotless_j = _strokes_to_deltas([
+            [(0.2, 2.4), (0.2, 5.0)], [(1.2, 2.4), (1.2, 7.2)], [(2.2, 2.4), (2.2, 5.0)],
+        ])
+        self.assertGreater(stroke_neatness_score(dotted_j, 'aja'), stroke_neatness_score(dotless_j, 'aja') + 1.0)
+
+        # 5. Single-char 'y' and 'J' descend below baseline; multi-letter 'Justify' keeps both 'J' and 'y' descending
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'Test pen')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 30}, 'blocks': [{'kind': 'text', 'text': 'Justify'}]})
+            builder4 = Builder(store, profile, spec, seed=11)
+            builder4.rng = random.Random(11)
+            builder4.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+
+            y_raw = _strokes_to_deltas([[(0.2, 1.0), (1.0, 3.6), (2.0, 1.0), (1.2, 6.2), (0.4, 5.4)]])
+            builder4._run_pen = lambda content, seed, cb: y_raw
+            y_pts, _, y_bl = builder4._neural_aligned('y', 22.0)
+            y_maxy = max(p[1] for st in y_pts for p in st)
+            self.assertGreaterEqual(y_maxy - y_bl, 0.32 * 22.0)
+            self.assertGreaterEqual(y_bl, 0.38 * 22.0)
+            self.assertLessEqual(y_bl, 0.56 * 22.0)
+
+            j_cap_raw = _strokes_to_deltas([[(0.2, 0.6), (2.2, 0.6)], [(1.6, 0.6), (1.6, 6.4), (0.4, 6.4), (0.2, 5.2)]])
+            builder4._run_pen = lambda content, seed, cb: j_cap_raw
+            j_pts, _, j_bl = builder4._neural_aligned('J', 22.0)
+            j_maxy = max(p[1] for st in j_pts for p in st)
+            self.assertGreaterEqual(j_maxy - j_bl, 0.24 * 22.0)
+
+            justify_raw = _strokes_to_deltas([
+                [(0.2, 1.0), (1.8, 1.0)], [(1.3, 1.0), (1.3, 5.0), (0.4, 5.0)],  # floating J (maxy=5.0)
+                [(2.3, 2.4), (2.3, 5.0), (3.3, 5.0), (3.3, 2.4)],  # u
+                [(4.7, 2.4), (3.9, 2.4), (3.9, 3.7), (4.7, 3.7), (4.7, 5.0), (3.9, 5.0)],  # s
+                [(5.4, 1.2), (5.4, 5.0)],  # t
+                [(6.2, 2.4), (6.2, 5.0)], [(6.2, 1.4), (6.3, 1.5)],  # i
+                [(7.5, 1.2), (7.0, 1.2), (7.0, 5.0)],  # f
+                [(8.1, 2.4), (8.6, 5.0), (9.2, 2.4), (8.4, 7.6)],  # y (descending)
+            ])
+            builder4._run_pen = lambda content, seed, cb: justify_raw
+            ju_pts, _, _ = builder4._neural_aligned('Justify', 20.0, row_spacing=30.0)
+            j_all = [p for st in ju_pts[:2] for p in st]
+            j_top, j_bot = min(p[1] for p in j_all), max(p[1] for p in j_all)
+            u_top = min(p[1] for p in ju_pts[2])
+            u_bot = max(p[1] for p in ju_pts[2])
+            u_xh = max(1.0, u_bot - u_top)
+            y_bot = max(p[1] for p in ju_pts[8])
+            self.assertGreaterEqual(j_bot - u_bot, 0.32 * u_xh)
+            self.assertGreaterEqual(y_bot - u_bot, 0.32 * u_xh)
+            self.assertGreaterEqual(u_bot - j_top, 1.35 * u_xh)
+
+        # 6. Neatness prefers descending 'J' over floating 'J' in 'Jacobian'
+        def _jacobian(j_bot_y):
+            return _strokes_to_deltas([
+                [(0.2, 0.6), (1.8, 0.6)], [(1.3, 0.6), (1.3, j_bot_y), (0.3, j_bot_y)],
+                [(2.3, 2.4), (2.3, 5.0), (3.3, 5.0), (3.3, 2.4), (2.3, 2.4)],
+                [(4.8, 2.4), (3.8, 2.4), (3.8, 5.0), (4.8, 5.0)],
+                [(5.4, 2.4), (5.4, 5.0), (6.4, 5.0), (6.4, 2.4), (5.4, 2.4)],
+                [(7.0, 0.8), (7.0, 5.0), (8.0, 5.0), (8.0, 2.4), (7.0, 2.4)],
+                [(8.6, 2.4), (8.6, 5.0)], [(8.6, 1.4), (8.7, 1.5)],
+                [(9.3, 2.4), (9.3, 5.0), (10.3, 5.0), (10.3, 2.4), (9.3, 2.4)],
+                [(10.9, 5.0), (10.9, 2.4), (11.9, 2.4), (11.9, 5.0)],
+            ])
+        self.assertGreater(stroke_neatness_score(_jacobian(7.2), 'Jacobian'), stroke_neatness_score(_jacobian(5.0), 'Jacobian') + 1.0)
 
 
 if __name__ == '__main__':

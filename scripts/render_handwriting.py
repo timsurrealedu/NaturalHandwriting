@@ -8,7 +8,11 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import uuid
 import zlib
@@ -22,6 +26,8 @@ if str(REPO_ROOT) not in sys.path:
 from backend.generation import Builder, slate_document  # noqa: E402
 from backend.schema import page_spec  # noqa: E402
 from backend.storage import Store  # noqa: E402
+
+_REAL_BUILDER = Builder
 
 PAGE_WIDTH = 794
 PAGE_HEIGHT = 1123
@@ -209,7 +215,7 @@ def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) ->
                 px = float(pt["x"]) * render_scale
                 py = float(pt["y"]) * render_scale
                 pressure = float(pt.get("p", pt.get("pressure", 0.5)))
-                radius = max(0.5, 0.72 * base_w * (0.55 + 0.75 * pressure) * render_scale)
+                radius = max(0.5, base_w * (0.65 + 0.70 * pressure) * render_scale)
                 raw_pts.append((px, py, radius))
             scaled_pts = _smooth_stroke_points(raw_pts)
 
@@ -318,7 +324,7 @@ def export_vector_pdf(pages: list[dict[str, Any]], out_path: Path) -> None:
                 x0, y0, pr0 = smooth_pts[i]
                 x1, y1, pr1 = smooth_pts[i + 1]
                 pr = 0.5 * (pr0 + pr1)
-                seg_w = max(0.3, base_w * (0.55 + 0.75 * pr))
+                seg_w = max(0.45, 2.0 * base_w * (0.65 + 0.70 * pr))
                 cmds.append(f"{seg_w:.2f} w {x0:.2f} {y0:.2f} m {x1:.2f} {y1:.2f} l S")
 
         stream_raw = "\n".join(cmds).encode("ascii")
@@ -410,6 +416,151 @@ def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _local_cuda_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _render_via_colab(
+    spec: dict[str, Any],
+    profile: dict[str, Any],
+    data_dir: Path,
+    out_dir: Path,
+    stem: str,
+    formats: list[str],
+    scale: float,
+    seed: int,
+    gpu: str,
+    session_name: str | None,
+    show_progress: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    colab_bin = shutil.which("colab")
+    if not colab_bin:
+        raise RuntimeError("colab CLI not found in PATH")
+
+    profile_id = str(profile["id"])
+    managed = session_name is None
+    sess = session_name or f"nh-render-{uuid.uuid4().hex[:6]}"
+    formats_str = ",".join(formats)
+
+    with tempfile.TemporaryDirectory(prefix="nh_colab_") as tmp:
+        tmp_dir = Path(tmp)
+        job_tar = tmp_dir / "nh_job.tar.gz"
+        out_tar = tmp_dir / "nh_out.tar.gz"
+        runner_py = tmp_dir / "run_colab_render.py"
+
+        def _filter_py(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            parts = Path(ti.name).parts
+            if "__pycache__" in parts or ti.name.endswith((".pyc", ".pyo")):
+                return None
+            return ti
+
+        with tarfile.open(job_tar, "w:gz") as tf:
+            tf.add(REPO_ROOT / "backend", arcname="backend", filter=_filter_py)
+            if (REPO_ROOT / "third_party").exists():
+                tf.add(REPO_ROOT / "third_party", arcname="third_party", filter=_filter_py)
+            tf.add(REPO_ROOT / "scripts" / "render_handwriting.py", arcname="scripts/render_handwriting.py")
+
+            spec_bytes = json.dumps(spec).encode("utf-8")
+            ti_spec = tarfile.TarInfo("spec.json")
+            ti_spec.size = len(spec_bytes)
+            import io
+            tf.addfile(ti_spec, io.BytesIO(spec_bytes))
+
+            prof_dir = data_dir / "profiles" / profile_id
+            if prof_dir.exists():
+                tf.add(prof_dir, arcname=f"data/profiles/{profile_id}")
+
+            ckpt_path = data_dir / "models" / "profiles" / profile_id / "personal_stroke_denoiser.pt"
+            if ckpt_path.is_file():
+                tf.add(ckpt_path, arcname=f"data/models/profiles/{profile_id}/personal_stroke_denoiser.pt")
+
+        runner_code = f"""import importlib.util, json, os, shutil, subprocess, sys, tarfile
+from pathlib import Path
+
+work = Path('/content/nh_work')
+if work.exists():
+    shutil.rmtree(work)
+work.mkdir(parents=True, exist_ok=True)
+with tarfile.open('/content/nh_job.tar.gz', 'r:gz') as tf:
+    tf.extractall(work)
+
+missing = [pkg for mod, pkg in [('timm', 'timm'), ('nltk', 'nltk'), ('pytorch_lightning', 'pytorch-lightning'), ('PIL', 'pillow'), ('numpy', 'numpy')] if importlib.util.find_spec(mod) is None]
+if missing:
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', *missing], check=True)
+
+out_dir = work / 'out'
+out_dir.mkdir(parents=True, exist_ok=True)
+cmd = [
+    sys.executable, str(work / 'scripts' / 'render_handwriting.py'),
+    '--backend', 'local',
+    '--data-dir', str(work / 'data'),
+    '--profile', {profile_id!r},
+    '--spec', str(work / 'spec.json'),
+    '--formats', {formats_str!r},
+    '--out-dir', str(out_dir),
+    '--name', {stem!r},
+    '--scale', {str(scale)!r},
+    '--seed', {str(seed)!r},
+    '--json',
+]
+if {bool(show_progress)!r}:
+    cmd.append('--progress')
+
+env = os.environ.copy()
+env['NH_COLAB_REMOTE'] = '1'
+env['PYTHONPATH'] = str(work)
+proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True, check=True)
+(out_dir / '_result.json').write_text(proc.stdout, encoding='utf-8')
+with tarfile.open('/content/nh_out.tar.gz', 'w:gz') as tf:
+    for item in out_dir.iterdir():
+        tf.add(item, arcname=item.name)
+print('COLAB_RENDER_OK', flush=True)
+"""
+        runner_py.write_text(runner_code, encoding="utf-8")
+
+        if managed:
+            new_cmd = [colab_bin, "new", "-s", sess]
+            if gpu and gpu.lower() != "none":
+                new_cmd.extend(["--gpu", gpu])
+            if show_progress:
+                print(f"[colab] Provisioning session {sess} (gpu={gpu})...", file=sys.stderr, flush=True)
+            subprocess.run(new_cmd, check=True)
+
+        try:
+            if show_progress:
+                print(f"[colab] Uploading job bundle ({job_tar.stat().st_size // 1024} KB)...", file=sys.stderr, flush=True)
+            subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], check=True)
+            if show_progress:
+                print(f"[colab] Running remote render on {sess}...", file=sys.stderr, flush=True)
+            subprocess.run([colab_bin, "exec", "--timeout", "600", "-s", sess, "-f", str(runner_py)], check=True)
+            if show_progress:
+                print(f"[colab] Downloading rendered outputs...", file=sys.stderr, flush=True)
+            subprocess.run([colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)], check=True)
+        finally:
+            if managed:
+                subprocess.run([colab_bin, "stop", "-s", sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(out_tar, "r:gz") as tf:
+            tf.extractall(out_dir)
+
+        res_file = out_dir / "_result.json"
+        meta = json.loads(res_file.read_text(encoding="utf-8"))
+        res_file.unlink(missing_ok=True)
+
+        remote_written = meta.get("outputs") or {}
+        written: dict[str, Any] = {
+            "png": [str(out_dir / Path(p).name) for p in (remote_written.get("png") or [])],
+            "pdf": str(out_dir / Path(remote_written["pdf"]).name) if remote_written.get("pdf") else None,
+            "slate": str(out_dir / Path(remote_written["slate"]).name) if remote_written.get("slate") else None,
+        }
+        return written, meta
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Render personal handwriting to PNG, vector PDF, and/or .slate-notebook."
@@ -429,6 +580,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--formats", default="png,pdf", help="Comma-separated formats: png,pdf,slate (default: png,pdf)")
     parser.add_argument("--scale", type=float, default=2.0, help="PNG pixel scale factor (default: 2.0)")
     parser.add_argument("--seed", type=int, default=42, help="Generation RNG seed (default: 42)")
+    parser.add_argument("--backend", choices=["colab", "local"], default="colab", help="Execution backend: colab GPU by default (falls back to local), or local")
+    parser.add_argument("--colab-gpu", default="T4", help="Colab GPU type when using --backend colab (default: T4; use none for CPU)")
+    parser.add_argument("--colab-session", default=None, help="Optional existing Colab session name to reuse")
+    parser.add_argument("--progress", action="store_true", help="Print block progress to stderr")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON result")
     args = parser.parse_args(argv)
 
@@ -455,50 +610,97 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir).expanduser().resolve()
     stem = _sanitize_name(args.name or spec.get("title", "handwriting"))
 
-    pages, _mapping, warnings = Builder(store, profile, spec, seed=args.seed).build()
-    total_strokes = sum(len(p.get("strokes") or []) for p in pages)
+    written: dict[str, Any] | None = None
+    pages_count = 0
+    total_strokes = 0
+    warnings: list[Any] = []
 
-    written: dict[str, Any] = {"png": [], "pdf": None, "slate": None}
-    if "png" in formats:
-        for idx, page in enumerate(pages, start=1):
-            suffix = f"_p{idx}" if len(pages) > 1 else ""
-            png_path = out_dir / f"{stem}{suffix}.png"
-            render_page_png(page, png_path, scale=args.scale)
-            written["png"].append(str(png_path))
+    use_colab = (
+        args.backend == "colab"
+        and os.environ.get("NH_COLAB_REMOTE") != "1"
+        and Builder is _REAL_BUILDER
+        and not _local_cuda_available()
+    )
+    if use_colab:
+        try:
+            written, meta = _render_via_colab(
+                spec=spec,
+                profile=profile,
+                data_dir=data_dir,
+                out_dir=out_dir,
+                stem=stem,
+                formats=formats,
+                scale=args.scale,
+                seed=args.seed,
+                gpu=args.colab_gpu,
+                session_name=args.colab_session,
+                show_progress=args.progress,
+            )
+            pages_count = int(meta.get("pages", 0))
+            total_strokes = int(meta.get("strokes", 0))
+            warnings = list(meta.get("warnings") or [])
+        except Exception as exc:
+            print(f"[colab] {exc}; falling back to local execution", file=sys.stderr, flush=True)
+            written = None
 
-    if "pdf" in formats:
-        pdf_path = out_dir / f"{stem}.pdf"
-        export_vector_pdf(pages, pdf_path)
-        written["pdf"] = str(pdf_path)
+    if written is None:
+        last_msg = {"val": None}
+        total_blocks = len(spec.get("blocks") or [])
 
-    if "slate" in formats:
-        slate_path = out_dir / f"{stem}.slate-notebook"
-        now_ms = int(time.time() * 1000)
-        doc = slate_document(
-            {
-                "id": str(uuid.uuid4()),
-                "title": spec["title"],
-                "kind": "notebook",
-                "folderId": None,
-                "content": "",
-                "pages": pages,
-                "createdAt": now_ms,
-                "updatedAt": now_ms,
-                "openedAt": now_ms,
-                "revision": 1,
-                "starred": False,
-                "trashedAt": None,
-                "tags": [],
-            }
-        )
-        slate_path.parent.mkdir(parents=True, exist_ok=True)
-        slate_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        written["slate"] = str(slate_path)
+        def _on_progress(block_index: int, message: str, _fraction: float = 0.0) -> None:
+            line = f"[block {block_index + 1}/{total_blocks}] {message}"
+            if line != last_msg["val"]:
+                last_msg["val"] = line
+                print(line, file=sys.stderr, flush=True)
+
+        builder_kwargs: dict[str, Any] = {"seed": args.seed}
+        if args.progress:
+            builder_kwargs["progress"] = _on_progress
+        pages, _mapping, warnings = Builder(store, profile, spec, **builder_kwargs).build()
+        pages_count = len(pages)
+        total_strokes = sum(len(p.get("strokes") or []) for p in pages)
+
+        written = {"png": [], "pdf": None, "slate": None}
+        if "png" in formats:
+            for idx, page in enumerate(pages, start=1):
+                suffix = f"_p{idx}" if len(pages) > 1 else ""
+                png_path = out_dir / f"{stem}{suffix}.png"
+                render_page_png(page, png_path, scale=args.scale)
+                written["png"].append(str(png_path))
+
+        if "pdf" in formats:
+            pdf_path = out_dir / f"{stem}.pdf"
+            export_vector_pdf(pages, pdf_path)
+            written["pdf"] = str(pdf_path)
+
+        if "slate" in formats:
+            slate_path = out_dir / f"{stem}.slate-notebook"
+            now_ms = int(time.time() * 1000)
+            doc = slate_document(
+                {
+                    "id": str(uuid.uuid4()),
+                    "title": spec["title"],
+                    "kind": "notebook",
+                    "folderId": None,
+                    "content": "",
+                    "pages": pages,
+                    "createdAt": now_ms,
+                    "updatedAt": now_ms,
+                    "openedAt": now_ms,
+                    "revision": 1,
+                    "starred": False,
+                    "trashedAt": None,
+                    "tags": [],
+                }
+            )
+            slate_path.parent.mkdir(parents=True, exist_ok=True)
+            slate_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            written["slate"] = str(slate_path)
 
     result = {
         "profileId": profile.get("id"),
         "profileName": profile.get("name"),
-        "pages": len(pages),
+        "pages": pages_count,
         "strokes": total_strokes,
         "warnings": warnings,
         "outputs": written,
@@ -507,7 +709,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, indent=2))
     else:
         print(
-            f"Generated {len(pages)} page(s), {total_strokes} strokes "
+            f"Generated {pages_count} page(s), {total_strokes} strokes "
             f"(profile={result['profileName']}, warnings={len(warnings)}):"
         )
         for p in written["png"]:

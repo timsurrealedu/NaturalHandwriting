@@ -70,6 +70,227 @@ def sketchy_rounded_rect(x, y, w, h, r, rng, overshoot=1.0):
     return [(px + rng.uniform(-overshoot * 0.4, overshoot * 0.4), py + rng.uniform(-overshoot * 0.4, overshoot * 0.4)) for px, py in pts]
 
 
+def sketchy_square(x, y, size, rng, overshoot=1.2):
+    return sketchy_polygon([(x, y), (x + size, y), (x + size, y + size), (x, y + size)], rng, overshoot)
+
+
+def sketchy_circle(cx, cy, r, rng, overshoot=1.0, count=64):
+    return sketchy_ellipse(cx, cy, r, r, rng, overshoot=overshoot, count=count)
+
+
+def sketchy_regular_polygon(cx, cy, rx, ry, sides, rng, overshoot=1.2, rotation=-math.pi / 2):
+    n = max(3, int(sides))
+    corners = [(cx + rx * math.cos(rotation + math.tau * i / n), cy + ry * math.sin(rotation + math.tau * i / n)) for i in range(n)]
+    return sketchy_polygon(corners, rng, overshoot, closed=True)
+
+
+def sketchy_right_angle(vx, vy, ux, uy, vx2, vy2, size=12.0, rng=None):
+    """Draw a small perpendicular right-angle corner mark along unit rays (ux, uy) and (vx2, vy2)."""
+    p1 = (vx + ux * size, vy + uy * size)
+    p2 = (vx + ux * size + vx2 * size, vy + uy * size + vy2 * size)
+    p3 = (vx + vx2 * size, vy + vy2 * size)
+    if rng is not None:
+        p1 = (p1[0] + rng.uniform(-0.4, 0.4), p1[1] + rng.uniform(-0.4, 0.4))
+        p2 = (p2[0] + rng.uniform(-0.4, 0.4), p2[1] + rng.uniform(-0.4, 0.4))
+        p3 = (p3[0] + rng.uniform(-0.4, 0.4), p3[1] + rng.uniform(-0.4, 0.4))
+    return polyline([p1, p2, p3])
+
+
+def sketchy_right_triangle(x, y, w, h, rng, overshoot=1.2):
+    segs = sketchy_polygon([(x, y), (x + w, y + h), (x, y + h)], rng, overshoot)
+    mark_sz = max(7.0, min(14.0, min(abs(w), abs(h)) * 0.18))
+    segs.append(sketchy_right_angle(x, y + h, 1.0, 0.0, 0.0, -1.0, size=mark_sz, rng=rng))
+    return segs
+
+
+def sketchy_parallelogram(x, y, w, h, skew, rng, overshoot=1.2):
+    sk = max(-abs(w) * 0.45, min(abs(w) * 0.45, skew))
+    return sketchy_polygon([(x + sk, y), (x + w, y), (x + w - sk, y + h), (x, y + h)], rng, overshoot)
+
+
+def sketchy_trapezoid(x, y, w, h, top_inset, rng, overshoot=1.2):
+    ins = max(0.0, min(abs(w) * 0.42, top_inset))
+    return sketchy_polygon([(x + ins, y), (x + w - ins, y), (x + w, y + h), (x, y + h)], rng, overshoot)
+
+
+def sketchy_dashed_line(a, b, dash=8.0, gap=6.0):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    dist = math.hypot(dx, dy)
+    if dist < 1e-4:
+        return [line(a, b)]
+    ux, uy = dx / dist, dy / dist
+    segs = []
+    pos = 0.0
+    while pos < dist:
+        end = min(dist, pos + dash)
+        segs.append(line((a[0] + ux * pos, a[1] + uy * pos), (a[0] + ux * end, a[1] + uy * end), count=6))
+        pos += dash + gap
+    return segs
+
+
+def sketchy_arrow_head(tip, angle, rng):
+    a_len = rng.uniform(10.0, 13.0)
+    b_len = rng.uniform(10.0, 13.0)
+    pa = (tip[0] - a_len * math.cos(angle - rng.uniform(0.38, 0.52)), tip[1] - a_len * math.sin(angle - rng.uniform(0.38, 0.52)))
+    pb = (tip[0] - b_len * math.cos(angle + rng.uniform(0.38, 0.52)), tip[1] - b_len * math.sin(angle + rng.uniform(0.38, 0.52)))
+    return polyline([pa, tip, pb])
+
+
+def sketchy_double_arrow(p0, p1, rng):
+    angle = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+    return [line(p0, p1), sketchy_arrow_head(p1, angle, rng), sketchy_arrow_head(p0, angle + math.pi, rng)]
+
+
+def sketchy_arc(cx, cy, rx, ry, start_deg, end_deg, rng, count=48):
+    s = math.radians(start_deg)
+    e = math.radians(end_deg)
+    if abs(e - s) < 1e-4:
+        e = s + math.pi * 0.5
+    pts = []
+    p1 = rng.uniform(0, math.tau)
+    for i in range(count):
+        th = s + (e - s) * i / (count - 1)
+        mod = 1.0 + 0.025 * math.sin(th * 3 + p1)
+        pts.append((cx + rx * mod * math.cos(th), cy + ry * mod * math.sin(th)))
+    return pts
+
+
+def _clip_line_to_polygon(x0, y0, x1, y1, poly):
+    """Return sorted intersection t-intervals along segment (x0,y0)->(x1,y1) inside simple polygon."""
+    dx, dy = x1 - x0, y1 - y0
+    ts = []
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        ex, ey = bx - ax, by - ay
+        denom = dx * ey - dy * ex
+        if abs(denom) < 1e-9:
+            continue
+        t = ((ax - x0) * ey - (ay - y0) * ex) / denom
+        u = ((ax - x0) * dy - (ay - y0) * dx) / denom
+        if 0.0 <= u < 1.0:
+            ts.append(t)
+    ts.sort()
+    segs = []
+    for k in range(0, len(ts) - 1, 2):
+        ta, tb = max(0.0, ts[k]), min(1.0, ts[k + 1])
+        if tb - ta > 1e-4:
+            segs.append(((x0 + dx * ta, y0 + dy * ta), (x0 + dx * tb, y0 + dy * tb)))
+    return segs
+
+
+def sketchy_hatch(shape_kind, geom, rng, spacing=7.0, cross=False):
+    """Generate hand-drawn diagonal (or crosshatch) lines clipped inside a rect, ellipse, or polygon."""
+    angles = [math.pi * 0.25, -math.pi * 0.25] if cross else [math.pi * 0.25]
+    out = []
+    if shape_kind == 'ellipse':
+        cx, cy, rx, ry = geom
+        rx, ry = max(2.0, abs(rx)), max(2.0, abs(ry))
+        poly = [(cx + rx * 0.94 * math.cos(math.tau * i / 36), cy + ry * 0.94 * math.sin(math.tau * i / 36)) for i in range(36)]
+    elif shape_kind == 'rect':
+        x, y, w, h = geom
+        pad = 2.0
+        poly = [(x + pad, y + pad), (x + w - pad, y + pad), (x + w - pad, y + h - pad), (x + pad, y + h - pad)]
+    else:
+        poly = list(geom)
+    if len(poly) < 3:
+        return out
+    minx = min(p[0] for p in poly)
+    maxx = max(p[0] for p in poly)
+    miny = min(p[1] for p in poly)
+    maxy = max(p[1] for p in poly)
+    cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
+    diag = math.hypot(maxx - minx, maxy - miny) + spacing * 2.0
+    for ang in angles:
+        ca, sa = math.cos(ang), math.sin(ang)
+        nx, ny = -sa, ca
+        offset = -diag * 0.5
+        while offset <= diag * 0.5:
+            jit = rng.uniform(-0.8, 0.8)
+            mx, my = cx + nx * (offset + jit), cy + ny * (offset + jit)
+            p0 = (mx - ca * diag, my - sa * diag)
+            p1 = (mx + ca * diag, my + sa * diag)
+            for a, b in _clip_line_to_polygon(p0[0], p0[1], p1[0], p1[1], poly):
+                out.append(line(a, b, count=8))
+            offset += max(3.5, spacing + rng.uniform(-0.6, 0.6))
+    return out
+
+
+def sketchy_cube(x, y, w, h, rng, overshoot=1.0):
+    dx = max(8.0, w * 0.28)
+    dy = max(8.0, h * 0.25)
+    fw, fh = max(12.0, w - dx), max(12.0, h - dy)
+    fx, fy = x, y + dy
+    bx, by = x + dx, y
+    segs = sketchy_polygon([(fx, fy), (fx + fw, fy), (fx + fw, fy + fh), (fx, fy + fh)], rng, overshoot)
+    segs.append(line((fx, fy), (bx, by)))
+    segs.append(line((fx + fw, fy), (bx + fw, by)))
+    segs.append(line((fx + fw, fy + fh), (bx + fw, by + fh)))
+    segs.append(line((bx, by), (bx + fw, by)))
+    segs.append(line((bx + fw, by), (bx + fw, by + fh)))
+    segs.extend(sketchy_dashed_line((fx, fy + fh), (bx, by + fh), dash=6.0, gap=5.0))
+    segs.extend(sketchy_dashed_line((bx, by), (bx, by + fh), dash=6.0, gap=5.0))
+    segs.extend(sketchy_dashed_line((bx, by + fh), (bx + fw, by + fh), dash=6.0, gap=5.0))
+    return segs
+
+
+def sketchy_cylinder(x, y, w, h, rng, overshoot=1.0):
+    rx = max(8.0, w * 0.5)
+    ry = max(5.0, min(h * 0.16, rx * 0.36))
+    cx = x + rx
+    top_y = y + ry
+    bot_y = y + h - ry
+    segs = [sketchy_ellipse(cx, top_y, rx, ry, rng, overshoot * 0.7, count=48)]
+    segs.append(line((x, top_y), (x, bot_y)))
+    segs.append(line((x + w, top_y), (x + w, bot_y)))
+    segs.append(arc(cx, bot_y, rx, ry, 0.0, math.pi, count=32))
+    # Back hidden half of bottom ellipse dashed
+    back_pts = arc(cx, bot_y, rx, ry, math.pi, math.tau, count=24)
+    for k in range(0, len(back_pts) - 1, 3):
+        segs.append(back_pts[k:k + 2])
+    return segs
+
+
+def sketchy_cone(x, y, w, h, rng, overshoot=1.0):
+    rx = max(8.0, w * 0.5)
+    ry = max(5.0, min(h * 0.16, rx * 0.36))
+    cx = x + rx
+    bot_y = y + h - ry
+    apex = (cx + rng.uniform(-1.0, 1.0), y)
+    segs = [line(apex, (x, bot_y)), line(apex, (x + w, bot_y))]
+    segs.append(arc(cx, bot_y, rx, ry, 0.0, math.pi, count=32))
+    back_pts = arc(cx, bot_y, rx, ry, math.pi, math.tau, count=24)
+    for k in range(0, len(back_pts) - 1, 3):
+        segs.append(back_pts[k:k + 2])
+    return segs
+
+
+def sketchy_freehand_polyline(points, rng, closed=False, smooth=False, overshoot=0.6):
+    if len(points) < 2:
+        return list(points)
+    pts = list(points)
+    if closed and (abs(pts[0][0] - pts[-1][0]) > 1.0 or abs(pts[0][1] - pts[-1][1]) > 1.0):
+        pts.append(pts[0])
+    if smooth and len(pts) >= 3:
+        res = []
+        n = len(pts)
+        for i in range(n - 1):
+            p0 = pts[max(0, i - 1)]
+            p1 = pts[i]
+            p2 = pts[i + 1]
+            p3 = pts[min(n - 1, i + 2)]
+            for s in range(6):
+                t = s / 6.0
+                t2, t3 = t * t, t * t * t
+                cx = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+                cy = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+                res.append((cx, cy))
+        res.append(pts[-1])
+        return sketchy_curve(res, rng, variation=0.45)
+    return sketchy_curve(polyline(pts), rng, variation=0.40)
+
+
 def quadratic_curve(p0, p1, p2, count=28):
     pts = []
     for i in range(count):
@@ -146,6 +367,64 @@ def symbol_paths(char):
         'Σ':[polyline([(.9,.1),(.1,.1),(.55,.5),(.1,.9),(.9,.9)])],
         'Φ':[arc(.50,.50,.34,.26),line((.52,.10),(.48,.92))], 'Θ':[arc(.5,.5,.35,.45),horizontal],
         '°':[arc(.5,.3,.2,.2)], '′':[line((.35,.4),(.65,.1))],
+        '∉':[arc(.6,.5,.4,.4,math.pi*.5,math.pi*1.5),line((.2,.5),(.8,.5)),line((.22,.88),(.78,.12))],
+        '⊆':[arc(.62,.42,.42,.30,math.pi*.5,math.pi*1.5),line((.18,.86),(.84,.86))],
+        '⊇':[arc(.38,.42,.42,.30,-math.pi*.5,math.pi*.5),line((.16,.86),(.82,.86))],
+        '≡':[line((.12,.30),(.88,.30)),line((.12,.50),(.88,.50)),line((.12,.70),(.88,.70))],
+        '∝':[arc(.34,.50,.24,.22,0,math.tau),polyline([(.88,.30),(.58,.50),(.88,.70)])],
+        '⊥':[line((.12,.84),(.88,.84)),line((.50,.14),(.50,.84))],
+        '∥':[line((.34,.12),(.34,.88)),line((.66,.12),(.66,.88))],
+        '∠':[polyline([(.86,.20),(.16,.80),(.88,.80)]),arc(.16,.80,.30,.30,-0.65,0.0,16)],
+        '△':[polyline([(.50,.12),(.12,.86),(.88,.86),(.50,.12)])],
+        '□':[polyline([(.14,.14),(.86,.14),(.86,.86),(.14,.86),(.14,.14)])],
+        '○':[arc(.50,.50,.36,.36)],
+        '∴':[arc(.50,.26,.04,.04),arc(.26,.74,.04,.04),arc(.74,.74,.04,.04)],
+        '∵':[arc(.26,.26,.04,.04),arc(.74,.26,.04,.04),arc(.50,.74,.04,.04)],
+        '•':[arc(.50,.50,.06,.06)],
+        '∘':[arc(.50,.50,.16,.16)],
+        '⟨':[polyline([(.72,.08),(.28,.50),(.72,.92)])],
+        '⟩':[polyline([(.28,.08),(.72,.50),(.28,.92)])],
+        '⌈':[polyline([(.72,.08),(.30,.08),(.30,.92)])],
+        '⌉':[polyline([(.28,.08),(.70,.08),(.70,.92)])],
+        '⌊':[polyline([(.30,.08),(.30,.92),(.72,.92)])],
+        '⌋':[polyline([(.70,.08),(.70,.92),(.28,.92)])],
+        'ℝ':[line((.18,.10),(.18,.90)),line((.32,.10),(.32,.90)),polyline([(.18,.10),(.66,.10),(.80,.28),(.66,.48),(.32,.48)]),line((.46,.48),(.82,.90))],
+        'ℤ':[polyline([(.16,.14),(.84,.14),(.16,.86),(.84,.86)]),line((.62,.14),(.22,.86))],
+        'ℕ':[line((.18,.90),(.18,.10)),line((.18,.10),(.76,.90)),line((.28,.10),(.82,.90)),line((.82,.10),(.82,.90))],
+        'ℚ':[arc(.50,.50,.34,.38),line((.28,.22),(.28,.78)),line((.54,.72),(.84,.94))],
+        'ℂ':[arc(.54,.50,.34,.38,math.pi*.25,math.pi*1.75),line((.36,.20),(.36,.80))],
+        '⊕':[arc(.50,.50,.36,.36),line((.14,.50),(.86,.50)),line((.50,.14),(.50,.86))],
+        '⊗':[arc(.50,.50,.36,.36),line((.24,.24),(.76,.76)),line((.24,.76),(.76,.24))],
+        '∼':[[(i/30,.50+.10*math.sin(i/30*math.tau)) for i in range(31)]],
+        '~':[[(i/30,.50+.10*math.sin(i/30*math.tau)) for i in range(31)]],
+        '≃':[[(i/30,.40+.08*math.sin(i/30*math.tau)) for i in range(31)],line((.12,.68),(.88,.68))],
+        '≅':[[(i/30,.32+.07*math.sin(i/30*math.tau)) for i in range(31)],line((.12,.54),(.88,.54)),line((.12,.74),(.88,.74))],
+        '≪':[polyline([(.48,.20),(.12,.50),(.48,.80)]),polyline([(.88,.20),(.52,.50),(.88,.80)])],
+        '≫':[polyline([(.12,.20),(.48,.50),(.12,.80)]),polyline([(.52,.20),(.88,.50),(.52,.80)])],
+        '↦':[line((.10,.36),(.10,.68)),line((.10,.52),(.92,.52)),polyline([(.66,.30),(.92,.52),(.66,.74)])],
+        '↑':[line((.50,.92),(.50,.08)),polyline([(.28,.34),(.50,.08),(.72,.34)])],
+        '↓':[line((.50,.08),(.50,.92)),polyline([(.28,.66),(.50,.92),(.72,.66)])],
+        '↗':[line((.14,.86),(.86,.14)),polyline([(.54,.14),(.86,.14),(.86,.46)])],
+        '↘':[line((.14,.14),(.86,.86)),polyline([(.54,.86),(.86,.86),(.86,.54)])],
+        'ℓ':[polyline([(.22,.82),(.58,.46),(.66,.16),(.48,.10),(.36,.24),(.40,.80),(.64,.88),(.82,.74)])],
+        '…':[arc(.20,.82,.03,.03),arc(.50,.82,.03,.03),arc(.80,.82,.03,.03)],
+        '⋯':[arc(.20,.50,.03,.03),arc(.50,.50,.03,.03),arc(.80,.50,.03,.03)],
+        '⋮':[arc(.50,.20,.03,.03),arc(.50,.50,.03,.03),arc(.50,.80,.03,.03)],
+        '!':[line((.50,.12),(.50,.66)),arc(.50,.84,.03,.03)],
+        ';':[arc(.50,.36,.03,.03),line((.54,.72),(.44,.94))],
+        'ν':[polyline([(.18,.26),(.42,.82),(.78,.24)])],
+        'ξ':[polyline([(.62,.10),(.36,.24),(.64,.40),(.34,.56),(.62,.76),(.44,.92),(.62,.98)])],
+        'υ':[polyline([(.18,.30),(.26,.76),(.54,.84),(.78,.68),(.74,.30)])],
+        'ϕ':[arc(.50,.54,.30,.24),line((.62,.12),(.38,.94))],
+        'Ψ':[vertical,polyline([(.14,.22),(.22,.56),(.50,.64),(.78,.56),(.86,.22)]),line((.36,.88),(.64,.88))],
+        'Ξ':[line((.16,.16),(.84,.16)),line((.24,.50),(.76,.50)),line((.16,.84),(.84,.84))],
+        '✓':[polyline([(.16,.54),(.42,.84),(.88,.18)])],
+        '✗':[line((.18,.20),(.82,.82)),line((.18,.82),(.82,.20))],
+        '⇌':[line((.08,.40),(.92,.40)),polyline([(.70,.24),(.92,.40)]),line((.08,.62),(.92,.62)),polyline([(.30,.78),(.08,.62)])],
+        '*':[line((.50,.14),(.50,.86)),line((.18,.32),(.82,.68)),line((.18,.68),(.82,.32))],
+        '&':[polyline([(.80,.84),(.22,.28),(.36,.12),(.56,.16),(.52,.36),(.18,.62),(.22,.82),(.48,.86),(.80,.52)])],
+        '$':[polyline([(.72,.24),(.54,.16),(.32,.20),(.24,.34),(.34,.46),(.66,.54),(.76,.68),(.66,.82),(.42,.86),(.24,.76)]),line((.50,.08),(.50,.92))],
+        '#':[line((.36,.14),(.26,.86)),line((.72,.14),(.62,.86)),line((.16,.38),(.84,.38)),line((.14,.64),(.82,.64))],
     }
     if char in ('∬','∭'):
         count=2 if char=='∬' else 3
@@ -482,14 +761,25 @@ def personal_paths(store,profile,char,rng,target_w=None,target_h=None):
     if (directory/'strokes.json').is_file():
         strokes = json.loads((directory/'strokes.json').read_text())
         all_points = [p for stroke in strokes for p in stroke]
-        minx,miny = min(p['x'] for p in all_points),min(p['y'] for p in all_points)
-        w,h = max(p['x'] for p in all_points)-minx,max(p['y'] for p in all_points)-miny
-        if target_w and target_h and target_w>0 and target_h>0 and (w>1.0 or h>1.0):
-            scale=min(target_w/max(w,1e-6),target_h/max(h,1e-6))
-            ox=0.5*(1.0-(w*scale)/target_w)
-            oy=0.5*(1.0-(h*scale)/target_h)
-            return [[{**p,'x':ox+((p['x']-minx)*scale)/target_w,'y':oy+((p['y']-miny)*scale)/target_h} for p in stroke] for stroke in strokes]
-        return [[{**p,'x':(p['x']-minx)/max(w,1),'y':(p['y']-miny)/max(h,1)} for p in stroke] for stroke in strokes]
+        if not all_points:
+            return None
+        is_dict = isinstance(all_points[0], dict)
+        ref = next((r for r in profile.get('references', []) if r.get('id') == reference_id), {})
+        inferred = (not is_dict) or (ref.get('motionSource') == 'inferred')
+        get_x = (lambda p: p['x']) if is_dict else (lambda p: p[0])
+        get_y = (lambda p: p['y']) if is_dict else (lambda p: p[1])
+        minx, miny = min(get_x(p) for p in all_points), min(get_y(p) for p in all_points)
+        w, h = max(get_x(p) for p in all_points) - minx, max(get_y(p) for p in all_points) - miny
+        if target_w and target_h and target_w > 0 and target_h > 0 and (w > 1.0 or h > 1.0):
+            scale = min(target_w / max(w, 1e-6), target_h / max(h, 1e-6))
+            ox = 0.5 * (1.0 - (w * scale) / target_w)
+            oy = 0.5 * (1.0 - (h * scale) / target_h)
+            if inferred:
+                return [[(ox + ((get_x(p) - minx) * scale) / target_w, oy + ((get_y(p) - miny) * scale) / target_h) for p in stroke] for stroke in strokes]
+            return [[{**p, 'x': ox + ((p['x'] - minx) * scale) / target_w, 'y': oy + ((p['y'] - miny) * scale) / target_h} for p in stroke] for stroke in strokes]
+        if inferred:
+            return [[((get_x(p) - minx) / max(w, 1.0), (get_y(p) - miny) / max(h, 1.0)) for p in stroke] for stroke in strokes]
+        return [[{**p, 'x': (p['x'] - minx) / max(w, 1.0), 'y': (p['y'] - miny) / max(h, 1.0)} for p in stroke] for stroke in strokes]
     try:
         import cv2
         import numpy as np

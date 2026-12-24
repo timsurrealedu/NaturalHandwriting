@@ -45,6 +45,10 @@ def _block_layout(raw):
         if not isinstance(raw['breakBefore'], bool):
             raise InvalidInput('Block breakBefore must be true or false.')
         cleaned['breakBefore'] = raw['breakBefore']
+    if 'divider' in raw and raw['divider'] is not None:
+        if not isinstance(raw['divider'], bool):
+            raise InvalidInput('Block divider must be true or false.')
+        cleaned['divider'] = raw['divider']
     return cleaned or None
 
 
@@ -123,6 +127,11 @@ def page_spec(value, layout_required=True):
             if not layout_required and not tokens:
                 clean.append(block)
                 continue
+            if not tokens:
+                from .math_layout import measure_latex
+                measured = measure_latex(block['latex'])
+                tokens = measured['tokens']
+                item = {**item, 'width': measured['width'], 'height': measured['height']}
             if not isinstance(tokens, list) or not tokens or len(tokens) > 500:
                 raise InvalidInput('Render the formula preview before generating its strokes.')
             block['tokens'] = []
@@ -161,9 +170,59 @@ def page_spec(value, layout_required=True):
             block['mode'] = item.get('mode', 'line')
             if not isinstance(item.get('labels',False),bool):raise InvalidInput('Graph labels must be enabled or disabled.')
             block['labels']=item.get('labels',False)
-            if block['mode'] not in ('line', 'scatter'):
-                raise InvalidInput('Choose a line or scatter graph.')
-            if not block['expression'] and not block['series']:
+            if block['mode'] not in ('line', 'scatter', 'bar'):
+                raise InvalidInput('Choose a line, scatter, or bar graph.')
+            if item.get('xLabel') is not None:
+                block['xLabel'] = text(str(item['xLabel']), 40).strip()
+            if item.get('yLabel') is not None:
+                block['yLabel'] = text(str(item['yLabel']), 40).strip()
+            block['arrows'] = bool(item.get('arrows', True))
+            block['grid'] = bool(item.get('grid', False))
+            if item.get('expressions') is not None:
+                exprs = item['expressions']
+                if not isinstance(exprs, list) or len(exprs) > 6:
+                    raise InvalidInput('A graph accepts at most 6 overlaid expressions.')
+                clean_exprs = []
+                for ex in exprs:
+                    if isinstance(ex, str):
+                        clean_exprs.append({'expression': text(ex, 300), 'label': '', 'style': 'solid'})
+                    elif isinstance(ex, dict) and ex.get('expression'):
+                        st = ex.get('style', 'solid')
+                        if st not in ('solid', 'dashed'):
+                            raise InvalidInput('Plot curve style must be solid or dashed.')
+                        ce = {'expression': text(str(ex['expression']), 300), 'label': text(str(ex.get('label', '')), 40).strip(), 'style': st}
+                        if ex.get('color') and COLOR.fullmatch(str(ex['color'])):
+                            ce['color'] = str(ex['color'])
+                        clean_exprs.append(ce)
+                    else:
+                        raise InvalidInput('Invalid graph expression entry.')
+                block['expressions'] = clean_exprs
+            if item.get('shade') is not None:
+                sh_list = item['shade']
+                if not isinstance(sh_list, list) or len(sh_list) > 6:
+                    raise InvalidInput('A graph accepts at most 6 shaded intervals.')
+                block['shade'] = [
+                    {'xmin': float(number(s['xmin'], -10000, 10000)), 'xmax': float(number(s['xmax'], -10000, 10000)), 'exprIndex': int(s.get('exprIndex', 0))}
+                    for s in sh_list if isinstance(s, dict) and 'xmin' in s and 'xmax' in s
+                ]
+            if item.get('points') is not None:
+                pts_list = item['points']
+                if not isinstance(pts_list, list) or len(pts_list) > 30:
+                    raise InvalidInput('A graph accepts at most 30 annotated points.')
+                block['points'] = [
+                    {'x': float(number(p['x'], -1e8, 1e8)), 'y': float(number(p['y'], -1e8, 1e8)), 'label': text(str(p.get('label', '')), 40).strip()}
+                    for p in pts_list if isinstance(p, dict) and 'x' in p and 'y' in p
+                ]
+            for line_key in ('vlines', 'hlines'):
+                if item.get(line_key) is not None:
+                    l_list = item[line_key]
+                    if not isinstance(l_list, list) or len(l_list) > 12:
+                        raise InvalidInput('Too many reference lines on graph.')
+                    block[line_key] = [
+                        {'value': float(number(ln['value'], -1e8, 1e8)), 'label': text(str(ln.get('label', '')), 40).strip()}
+                        for ln in l_list if isinstance(ln, dict) and 'value' in ln
+                    ]
+            if not block['expression'] and not block['series'] and not block.get('expressions'):
                 raise InvalidInput('Provide a function or data points for the graph.')
         elif kind == 'table':
             raw_headers = item.get('headers') or []
@@ -197,6 +256,19 @@ def page_spec(value, layout_required=True):
                 if not isinstance(cw, list) or len(cw) != col_count:
                     raise InvalidInput('Column widths must match the number of columns.')
                 block['columnWidths'] = [float(number(w, 0.05, 1000, 'Column width')) for w in cw]
+            if item.get('columnAlign') is not None:
+                ca = item['columnAlign']
+                if not isinstance(ca, list) or len(ca) != col_count or any(a not in ('auto', 'left', 'center', 'right') for a in ca):
+                    raise InvalidInput('Column alignments must match column count (auto, left, center, or right).')
+                block['columnAlign'] = list(ca)
+            if item.get('footer') is not None:
+                ft = item['footer']
+                if not isinstance(ft, list) or len(ft) > 12:
+                    raise InvalidInput('Table footer must be a list of up to 12 cells.')
+                cells = [text(str(cell), 200).strip() for cell in ft]
+                while len(cells) < col_count:
+                    cells.append('')
+                block['footer'] = cells[:col_count]
         elif kind == 'tree':
             block['root'] = _validate_tree_node(item.get('root'))
             orientation = item.get('orientation', 'top-down')
@@ -220,16 +292,57 @@ def page_spec(value, layout_required=True):
                 if not isinstance(element, dict):
                     raise InvalidInput('Each drawing element must be an object.')
                 shape = element.get('shape')
-                if shape not in ('line', 'arrow', 'curved_arrow', 'rectangle', 'rounded', 'circle', 'triangle', 'diamond', 'brace', 'label'):
+                valid_shapes = (
+                    'line', 'arrow', 'curved_arrow', 'rectangle', 'rounded', 'circle', 'triangle', 'diamond', 'brace', 'label',
+                    'square', 'ellipse', 'right_triangle', 'parallelogram', 'trapezoid', 'polygon', 'polyline', 'freehand',
+                    'arc', 'right_angle', 'double_arrow', 'dashed_line', 'dashed_arrow', 'point', 'cube', 'cylinder', 'cone', 'number_line',
+                )
+                if shape not in valid_shapes:
                     raise InvalidInput('Unsupported drawing shape.')
+                signed_w = shape in ('line', 'arrow', 'curved_arrow', 'double_arrow', 'dashed_line', 'dashed_arrow')
                 checked = {'shape': shape,
                     'x': number(element.get('x', 0), 0, 600), 'y': number(element.get('y', 0), 0, 600),
-                    'width': number(element.get('width', 100), -600 if shape in ('line','arrow','curved_arrow') else 0, 600), 'height': number(element.get('height', 50), -600, 600),
+                    'width': number(element.get('width', 100), -600 if signed_w else 0, 600), 'height': number(element.get('height', 50), -600, 600),
                     'label': text(element.get('label', ''), 110)}
                 if not 0<=checked['x']+checked['width']<=650 or not 0<=checked['y']+checked['height']<=650:
                     raise InvalidInput('Drawing endpoints must fit within 650 × 650 coordinates.')
-                if shape in ('rectangle','rounded','circle','triangle','diamond','brace') and checked['height']<0:
+                if shape in ('rectangle','rounded','circle','triangle','diamond','brace','square','ellipse','right_triangle','parallelogram','trapezoid','polygon','cube','cylinder','cone') and checked['height']<0:
                     raise InvalidInput('Shape height must be nonnegative. Lines and arrows accept negative height.')
+                if element.get('fill') is not None:
+                    if element['fill'] not in ('none', 'hatch', 'crosshatch'):
+                        raise InvalidInput('Shape fill must be none, hatch, or crosshatch.')
+                    checked['fill'] = element['fill']
+                if element.get('dashed') is not None:
+                    checked['dashed'] = bool(element['dashed'])
+                if element.get('labelPos') is not None:
+                    if element['labelPos'] not in ('auto', 'center', 'top', 'bottom', 'left', 'right'):
+                        raise InvalidInput('Invalid diagram labelPos.')
+                    checked['labelPos'] = element['labelPos']
+                if element.get('sides') is not None:
+                    checked['sides'] = int(number(element['sides'], 3, 12, 'Polygon sides'))
+                if element.get('points') is not None:
+                    pts = element['points']
+                    if not isinstance(pts, list) or len(pts) > 200:
+                        raise InvalidInput('Diagram points must be a list of up to 200 coordinates.')
+                    checked['points'] = [[float(number(p[0], 0, 650)), float(number(p[1], 0, 650))] for p in pts if isinstance(p, (list, tuple)) and len(p) == 2]
+                    if len(checked['points']) != len(pts):
+                        raise InvalidInput('Each diagram point needs x and y coordinates.')
+                for bk in ('closed', 'smooth'):
+                    if element.get(bk) is not None:
+                        checked[bk] = bool(element[bk])
+                for ak in ('startAngle', 'endAngle'):
+                    if element.get(ak) is not None:
+                        checked[ak] = float(number(element[ak], -720, 720, 'Arc angle'))
+                if shape == 'number_line':
+                    checked['min'] = float(number(element.get('min', -5), -1e6, 1e6, 'Number line min'))
+                    checked['max'] = float(number(element.get('max', 5), -1e6, 1e6, 'Number line max'))
+                    if element.get('ticks') is not None:
+                        checked['ticks'] = [float(number(t, -1e6, 1e6)) for t in element['ticks'][:25]]
+                    if element.get('markers') is not None:
+                        checked['markers'] = [
+                            {'value': float(number(m['value'], -1e6, 1e6)), 'style': m.get('style', 'closed'), 'label': text(str(m.get('label', '')), 20)}
+                            for m in element['markers'][:16] if isinstance(m, dict) and 'value' in m
+                        ]
                 block['elements'].append(checked)
         else:
             raise InvalidInput('Choose text, heading, math, plot, table, tree, or diagram blocks.')

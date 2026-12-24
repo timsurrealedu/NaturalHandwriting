@@ -11,7 +11,7 @@ from pathlib import Path
 from .colab_export import extract_hand_perturbation_profile, strokes_to_relative_steps
 from .schema import InvalidInput, number, text
 
-DEFAULT_STYLE = {'height': 18., 'slant': 0.08, 'spacing': 6., 'width': 1.1,
+DEFAULT_STYLE = {'height': 18., 'slant': 0.08, 'spacing': 6., 'width': 1.15,
                  'variation': 0.65, 'pressure': 0.5, 'speed': 0.11}
 DEFAULT_DYNAMICS = {
     'mean_pressure': 0.5,
@@ -116,7 +116,7 @@ def prepare(payload):
                 run = 0
     stroke_width = statistics.median(runs) if runs else 2
     ink_height = statistics.median([end-start for start,end in bands]) if bands else height
-    style = {**DEFAULT_STYLE, 'width': max(.4, min(2.4, stroke_width / max(ink_height/18, 1)*.5))}
+    style = {**DEFAULT_STYLE, 'width': max(0.78, min(2.4, stroke_width / max(ink_height/18, 1) * 0.82))}
     return pixels, width, height, bands, style
 
 
