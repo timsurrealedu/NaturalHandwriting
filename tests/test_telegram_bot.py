@@ -147,7 +147,7 @@ class ColabManagerTests(unittest.TestCase):
 
             def fake_run(cmd, timeout=120):
                 cmds.append(cmd)
-                if "list" in cmd:
+                if "sessions" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout="nh-oci\n", stderr="")
                 if "stop" in cmd or "new" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")

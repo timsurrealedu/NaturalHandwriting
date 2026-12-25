@@ -113,7 +113,7 @@ class ColabRenderManager:
         if active:
             return
         colab = self._colab_bin()
-        listed = self._run([colab, "list"], timeout=60)
+        listed = self._run([colab, "sessions"], timeout=60)
         list_out = (listed.stdout or "") + "\n" + (listed.stderr or "")
         if _is_auth_error(list_out):
             raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
