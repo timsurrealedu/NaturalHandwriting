@@ -1,5 +1,5 @@
 import type { Notebook, Page } from './model';
-import { pageSvg, strokePath } from './ink';
+import { linedAccentColor, linedRuleYs, pageSvg, strokePath } from './ink';
 import { saveBlob } from './api';
 
 export async function pagePng(page: Page, scale = 2): Promise<Blob> {
@@ -27,10 +27,23 @@ export async function exportNotebook(notebook: Notebook, format: string, selecte
     target.drawRectangle({ x: 0,y:0,width:source.width*scale,height:source.height*scale,color:convert(source.paper.color) });
     const ink = convert(source.paper.lineColor);
     const { style, spacing } = source.paper;
-    if (style === 'grid' || style === 'lined') {
-      for (let y = style === 'lined' ? 74 : spacing; y < source.height; y += spacing)
-        target.drawLine({ start:{x:(style==='lined'?52:0)*scale,y:(source.height-y)*scale},end:{x:(style==='lined'?source.width-52:source.width)*scale,y:(source.height-y)*scale},color:ink,thickness:.65*scale });
-      if (style==='grid') for (let x=spacing;x<source.width;x+=spacing) target.drawLine({start:{x:x*scale,y:0},end:{x:x*scale,y:source.height*scale},color:ink,thickness:.65*scale});
+    if (style === 'lined') {
+      const accent = convert(linedAccentColor(source.paper.lineColor));
+      const ys = linedRuleYs(source);
+      ys.forEach((y, idx) => {
+        const isTop = idx === 0;
+        const isBottom = ys.length > 1 && idx === ys.length - 1;
+        target.drawLine({
+          start: { x: 52 * scale, y: (source.height - y) * scale },
+          end: { x: (source.width - 52) * scale, y: (source.height - y) * scale },
+          color: isTop || isBottom ? accent : ink,
+          thickness: (isTop ? 1.15 : isBottom ? 0.85 : 0.65) * scale,
+        });
+      });
+    } else if (style === 'grid') {
+      for (let y = spacing; y < source.height; y += spacing)
+        target.drawLine({ start:{x:0,y:(source.height-y)*scale},end:{x:source.width*scale,y:(source.height-y)*scale},color:ink,thickness:.65*scale });
+      for (let x=spacing;x<source.width;x+=spacing) target.drawLine({start:{x:x*scale,y:0},end:{x:x*scale,y:source.height*scale},color:ink,thickness:.65*scale});
     } else if (style==='dot') for (let y=spacing;y<source.height;y+=spacing) for (let x=spacing;x<source.width;x+=spacing) target.drawCircle({x:x*scale,y:(source.height-y)*scale,size:scale,color:ink});
     for (const stroke of source.strokes) {
       // The same pressure-aware outlines used on screen are retained as vector paths in PDF.

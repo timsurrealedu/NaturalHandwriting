@@ -101,7 +101,7 @@ class WorkflowTests(unittest.TestCase):
         pages,mapping,_=Builder(self.store,profile,spec,8).build()
         a,b=pages[0]['strokes']
         self.assertAlmostEqual(max(p['y'] for p in a['points']),74)
-        self.assertAlmostEqual(max(p['y'] for p in b['points']),98)
+        self.assertAlmostEqual(max(p['y'] for p in b['points']),102)
         self.assertGreater(min(p['x'] for p in a['points']),min(p['x'] for p in b['points'])+25)
 
     def test_seeded_graphs_export_finite_slate_ink(self):
@@ -116,7 +116,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('generation',exported);self.assertNotIn('spec',exported)
         self.assertEqual(exported['kind'],'notebook');self.assertIsNone(exported['folderId'])
         for page in exported['pages']:
-            self.assertEqual(page['paper']['spacing'],24)
+            self.assertEqual(page['paper']['style'],'lined')
+            self.assertEqual(page['paper']['color'],'#fef4c3')
+            self.assertEqual(page['paper']['spacing'],28)
             previous=-1
             for stroke in page['strokes']:
                 uuid.UUID(stroke['id'])

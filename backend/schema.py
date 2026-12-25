@@ -5,7 +5,11 @@ import json
 import uuid
 
 COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
-DEFAULT_PAPER = {'style': 'grid', 'color': '#fffefb', 'lineColor': '#dce3e8', 'spacing': 24}
+PAPER_THEMES = {
+    'yellow': {'style': 'lined', 'color': '#fef4c3', 'lineColor': '#b4a36e', 'spacing': 28},
+    'white': {'style': 'lined', 'color': '#fffefb', 'lineColor': '#dce3e8', 'spacing': 28},
+}
+DEFAULT_PAPER = PAPER_THEMES['yellow'].copy()
 PAGE_LAYOUTS = ('auto', 'compact', 'flow')
 BLOCK_ROLES = ('auto', 'prose', 'calculation', 'given', 'figure', 'summary', 'aside')
 BLOCK_SPANS = ('auto', 'full', 'two-thirds', 'half', 'third')
@@ -72,7 +76,17 @@ def number(value, low, high, name='Value'):
 
 
 def paper(value=None):
-    result = {**DEFAULT_PAPER, **(value or {})}
+    if value is not None and not isinstance(value, dict):
+        raise InvalidInput('Paper settings must be an object.')
+    raw = value or {}
+    theme = raw.get('theme')
+    if theme is not None:
+        if theme not in PAPER_THEMES:
+            raise InvalidInput('Choose yellow or white paper theme.')
+        base = PAPER_THEMES[theme]
+    else:
+        base = DEFAULT_PAPER
+    result = {**base, **{k: v for k, v in raw.items() if k != 'theme'}}
     if result['style'] not in ('blank', 'lined', 'grid', 'dot'):
         raise InvalidInput('Choose blank, lined, grid, or dotted paper.')
     for field in ('color', 'lineColor'):

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { paperLines, strokePath, timelineCount } from './ink';
+import { linedAccentColor, linedAccentPaths, paperLines, strokePath, timelineCount } from './ink';
 import type { Notebook, Page, Paper, Stroke } from './model';
 
 const Ink = memo(function Ink({ stroke, count, selected }: { stroke: Stroke; count: number; selected: boolean }) {
@@ -46,7 +46,17 @@ export function NotebookPreview({ notebook, paper, pageIndex, onPage, selectedBl
       <div className="paper-wrap" style={{ '--paper-zoom': zoom } as React.CSSProperties}>
         <svg className="paper" viewBox={`0 0 ${page.width} ${page.height}`} role="img" aria-label={notebook ? `${notebook.title}, page ${pageIndex + 1}` : 'Empty notebook paper'}>
           <rect width={page.width} height={page.height} fill={page.paper.color} />
-          {page.paper.style === 'dot' ? <><defs><pattern id="paper-dots" x={page.paper.spacing / 2} y={page.paper.spacing / 2} width={page.paper.spacing} height={page.paper.spacing} patternUnits="userSpaceOnUse"><circle cx={page.paper.spacing / 2} cy={page.paper.spacing / 2} r="1" fill={page.paper.lineColor} /></pattern></defs><rect x={page.paper.spacing - 1} y={page.paper.spacing - 1} width={page.width - page.paper.spacing + 1} height={page.height - page.paper.spacing + 1} fill="url(#paper-dots)" /></> : <path d={paperLines(page)} fill="none" stroke={page.paper.lineColor} strokeWidth=".65" />}
+          {page.paper.style === 'dot' ? <><defs><pattern id="paper-dots" x={page.paper.spacing / 2} y={page.paper.spacing / 2} width={page.paper.spacing} height={page.paper.spacing} patternUnits="userSpaceOnUse"><circle cx={page.paper.spacing / 2} cy={page.paper.spacing / 2} r="1" fill={page.paper.lineColor} /></pattern></defs><rect x={page.paper.spacing - 1} y={page.paper.spacing - 1} width={page.width - page.paper.spacing + 1} height={page.height - page.paper.spacing + 1} fill="url(#paper-dots)" /></> : <>
+            <path d={paperLines(page)} fill="none" stroke={page.paper.lineColor} strokeWidth=".65" />
+            {page.paper.style === 'lined' && (() => {
+              const accent = linedAccentColor(page.paper.lineColor);
+              const { top, bottom } = linedAccentPaths(page);
+              return <>
+                {top && <path d={top} fill="none" stroke={accent} strokeWidth="1.15" />}
+                {bottom && <path d={bottom} fill="none" stroke={accent} strokeWidth=".85" />}
+              </>;
+            })()}
+          </>}
           {page.strokes.map(stroke => <Ink key={stroke.id} stroke={stroke} count={timelineCount(stroke, time)} selected={selected.has(stroke.id)} />)}
         </svg>
         {!notebook && <div className="paper-empty"><p className="empty-heading">Your handwriting starts here.</p><p>Add a reference, describe a page,<br />then let the pen write.</p></div>}

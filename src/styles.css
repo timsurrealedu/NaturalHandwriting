@@ -76,7 +76,7 @@ details > p { margin-bottom: 12px; }
 .onboarding { border-block: 1px solid var(--line); padding: 20px 0; display: grid; gap: 12px; }
 .onboarding h2 { font-size: 18px; }
 .onboarding p { color: var(--muted); font-size: 13px; }
-.paper-options { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
+.paper-options { display: grid; grid-template-columns: 1.05fr 1fr 0.9fr; gap: 8px; }
 .paper-options label { position: relative; font-size: 12px; }
 .paper-options input { padding-right: 32px; }
 .unit { position: absolute; right: 10px; bottom: 11px; color: var(--muted); font-weight: 400; }

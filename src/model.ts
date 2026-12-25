@@ -1,11 +1,19 @@
 export type PaperStyle = 'blank' | 'lined' | 'grid' | 'dot';
+export type PaperTheme = 'yellow' | 'white';
 export type PageLayout = 'auto' | 'compact' | 'flow';
 export type BlockRole = 'auto' | 'prose' | 'calculation' | 'given' | 'figure' | 'summary' | 'aside';
 export type BlockSpan = 'auto' | 'full' | 'two-thirds' | 'half' | 'third';
 export type BlockAlign = 'left' | 'center' | 'right';
 export interface BlockLayout { role?: BlockRole; span?: BlockSpan; align?: BlockAlign; group?: string; breakBefore?: boolean }
 export interface Paper { style: PaperStyle; color: string; lineColor: string; spacing: number }
-export const DEFAULT_PAPER: Paper = { style: 'grid', color: '#fffefb', lineColor: '#dce3e8', spacing: 24 };
+export const PAPER_THEMES: Record<PaperTheme, Paper> = {
+  yellow: { style: 'lined', color: '#fef4c3', lineColor: '#b4a36e', spacing: 28 },
+  white: { style: 'lined', color: '#fffefb', lineColor: '#dce3e8', spacing: 28 },
+};
+export const DEFAULT_PAPER: Paper = PAPER_THEMES.yellow;
+export function paperThemeOf(paper: Paper): PaperTheme {
+  return paper.color.toLowerCase() === PAPER_THEMES.yellow.color ? 'yellow' : 'white';
+}
 export interface Point { x: number; y: number; p: number; t: number }
 export interface Stroke { id: string; tool: 'pen' | 'highlighter'; color: string; width: number; points: Point[]; rendering?: 'direct' | 'smooth'; pressureSensitive?: boolean }
 export interface Page { id: string; paper: Paper; width: number; height: number; strokes: Stroke[] }

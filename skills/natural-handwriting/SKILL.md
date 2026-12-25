@@ -38,12 +38,17 @@ Always invoke the project-local Python 3.11 environment and CLI by absolute path
   /home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting/scripts/render_handwriting.py \
   --title "Lecture Notes" \
   --text "Probability and Security review.\n\nAuthentication confirms who you are." \
-  --paper lined \
+  --paper-theme yellow \
   --formats png,pdf,slate \
   --out-dir ./notes_out \
   --name lecture_notes \
   --json
 ```
+
+Paper versions (both default to `lined`, `28px` spacing, `y=74` first baseline, `x=52..742` ruled width with darker header/footer rules and no red margin line):
+- **Yellow (default):** `--paper-theme yellow` (`color: "#fef4c3"`, `lineColor: "#b4a36e"`, accent `"#8c7f56"`, matching `Basic Stats Final.pdf`).
+- **White:** `--paper-theme white` (`color: "#fffefb"`, `lineColor: "#dce3e8"`, accent `"#acb1b5"`).
+- Override style anytime with `--paper lined|grid|dotted|blank`.
 
 ### 3. Structured multi-block document (`--spec` or `--stdin`)
 
@@ -53,7 +58,7 @@ Write a JSON `PageSpec` file (or pipe via `--stdin`) supporting all 7 block kind
 {
   "title": "Linear Systems & Plots",
   "layout": "auto",
-  "paper": { "style": "grid", "spacing": 24, "color": "#fcfcf9", "lineColor": "#dce3ec" },
+  "paper": { "style": "lined", "spacing": 28, "color": "#fef4c3", "lineColor": "#b4a36e" },
   "blocks": [
     { "kind": "heading", "text": "Summary" },
     { "kind": "text", "text": "Smallest positive integer with 12 divisors is 60." },
@@ -107,6 +112,6 @@ Run with `--spec` (pass `--backend local` to force local CPU/CUDA execution inst
 ## Visual QA & Compatibility Rules
 
 1. **Always visually inspect rendered PNGs** (e.g. via `read_file`) before delivering them to the user: check descender grounding (`p`, `y`, `g`), capital height vs lowercase, word spacing, number clarity, single-line math bounds, and period dots.
-2. **`.slate-notebook` exports** are unwrapped `SlateDocument` JSON (A4 `794 x 1123` logical px; lined paper baseline `y=74`, margin `x=52`; grid spacing `24`).
+2. **`.slate-notebook` exports** are unwrapped `SlateDocument` JSON (A4 `794 x 1123` logical px; default yellow lined paper `#fef4c3` / `#b4a36e`, baseline `y=74`, margin `x=52..742`, spacing `28`; white version `#fffefb` / `#dce3e8`).
 3. **Never write synthetic test data** into `.local/timothy_run`; pass `--data-dir /tmp/...` for isolated experiments.
 4. **CPU runtime:** When falling back to `--backend local` on CPU, multi-block pages take ~1-5 minutes (PARSeq verification + diffusion). Always allow sufficient command timeout.

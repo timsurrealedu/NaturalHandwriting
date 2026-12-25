@@ -212,6 +212,66 @@ class RenderCliTests(unittest.TestCase):
         midtones = [c for c in colors if c != bg and c != ink]
         self.assertGreater(len(midtones), 4)
 
+    def test_paper_themes_schema_cli_defaults_and_lined_rendering(self):
+        from PIL import Image
+        from backend.schema import DEFAULT_PAPER, PAPER_THEMES, InvalidInput, paper
+
+        default_p = paper(None)
+        self.assertEqual(default_p, {"style": "lined", "color": "#fef4c3", "lineColor": "#b4a36e", "spacing": 28})
+        self.assertEqual(default_p, DEFAULT_PAPER)
+        self.assertEqual(set(default_p.keys()), {"style", "color", "lineColor", "spacing"})
+
+        white_p = paper({"theme": "white"})
+        self.assertEqual(white_p, PAPER_THEMES["white"])
+        self.assertEqual(white_p, {"style": "lined", "color": "#fffefb", "lineColor": "#dce3e8", "spacing": 28})
+        self.assertNotIn("theme", white_p)
+
+        with self.assertRaises(InvalidInput):
+            paper({"theme": "blue"})
+        with self.assertRaises(InvalidInput):
+            paper("yellow")
+
+        out_dir = self.root / "out_themes"
+        with patch.object(render_handwriting, "Builder", FakeBuilder):
+            render_handwriting.main([
+                "--data-dir", str(self.data_dir), "--title", "Yellow Default", "--text", "Hello",
+                "--formats", "png", "--out-dir", str(out_dir), "--name", "yellow_default",
+            ])
+        self.assertEqual(FakeBuilder.last_spec["paper"], PAPER_THEMES["yellow"])
+
+        with patch.object(render_handwriting, "Builder", FakeBuilder):
+            render_handwriting.main([
+                "--data-dir", str(self.data_dir), "--title", "White Note", "--text", "Hello",
+                "--paper-theme", "white", "--formats", "png", "--out-dir", str(out_dir), "--name", "white_note",
+            ])
+        self.assertEqual(FakeBuilder.last_spec["paper"], PAPER_THEMES["white"])
+
+        spec_path = self.root / "spec_theme.json"
+        spec_path.write_text(json.dumps({
+            "title": "Override Theme",
+            "paper": {"style": "lined", "spacing": 28, "color": "#fef4c3", "lineColor": "#b4a36e"},
+            "blocks": [{"kind": "text", "text": "Testing"}],
+        }), encoding="utf-8")
+        with patch.object(render_handwriting, "Builder", FakeBuilder):
+            render_handwriting.main([
+                "--data-dir", str(self.data_dir), "--spec", str(spec_path),
+                "--paper-theme", "white", "--formats", "png", "--out-dir", str(out_dir), "--name", "override_white",
+            ])
+        self.assertEqual(FakeBuilder.last_spec["paper"], PAPER_THEMES["white"])
+
+        # Verify PNG pixel geometry: yellow background, accent top rule at y=74,
+        # interior rule at y=102, no red left margin line, clean bottom margin below y=1082.
+        page = {"id": "yellow-lined", "paper": PAPER_THEMES["yellow"], "strokes": []}
+        out_png = self.root / "yellow_lined.png"
+        render_handwriting.render_page_png(page, out_png, scale=1.0)
+        img = Image.open(out_png).convert("RGB")
+        self.assertEqual(img.getpixel((10, 10)), (254, 244, 195))
+        self.assertEqual(img.getpixel((200, 74)), (140, 127, 86))
+        self.assertEqual(img.getpixel((200, 102)), (180, 163, 110))
+        self.assertEqual(img.getpixel((52, 200)), (254, 244, 195))
+        self.assertEqual(img.getpixel((200, 1082)), (140, 127, 86))
+        self.assertEqual(img.getpixel((200, 1110)), (254, 244, 195))
+
     def test_colab_default_falls_back_to_local(self):
         class FakeBuilder:
             def __init__(self, store, profile, spec, seed=42):

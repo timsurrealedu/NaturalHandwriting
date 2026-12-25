@@ -24,13 +24,26 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.generation import Builder, slate_document  # noqa: E402
-from backend.schema import page_spec  # noqa: E402
+from backend.schema import DEFAULT_PAPER, PAPER_THEMES, page_spec  # noqa: E402
 from backend.storage import Store  # noqa: E402
 
 _REAL_BUILDER = Builder
 
 PAGE_WIDTH = 794
 PAGE_HEIGHT = 1123
+
+
+def _lined_rule_ys(spacing: float) -> list[float]:
+    ys: list[float] = []
+    y = 74.0
+    while y <= PAGE_HEIGHT - 24.0:
+        ys.append(y)
+        y += spacing
+    return ys
+
+
+def _accent_rgb(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    return tuple(max(0, min(255, int(round(c * 0.78)))) for c in rgb)  # type: ignore[return-value]
 
 
 def default_data_dir() -> Path:
@@ -147,10 +160,10 @@ def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) ->
     w = int(round(PAGE_WIDTH * scale))
     h = int(round(PAGE_HEIGHT * scale))
     paper = page.get("paper") or {}
-    style = paper.get("style", "grid")
-    spacing = float(paper.get("spacing", 24))
-    bg_rgb = _hex_rgb(paper.get("color", "#fcfcf9"), (252, 252, 249))
-    line_rgb = _hex_rgb(paper.get("lineColor", "#dce3ec"), (220, 227, 236))
+    style = paper.get("style", DEFAULT_PAPER["style"])
+    spacing = float(paper.get("spacing", DEFAULT_PAPER["spacing"]))
+    bg_rgb = _hex_rgb(paper.get("color", DEFAULT_PAPER["color"]), (254, 244, 195))
+    line_rgb = _hex_rgb(paper.get("lineColor", DEFAULT_PAPER["lineColor"]), (180, 163, 110))
 
     img = Image.new("RGB", (w, h), bg_rgb)
     draw = ImageDraw.Draw(img)
@@ -171,14 +184,17 @@ def render_page_png(page: dict[str, Any], out_path: Path, scale: float = 2.0) ->
             draw.line((0, yi, w, yi), fill=line_rgb, width=max(1, int(round(0.75 * scale))))
             y += step
     elif style == "lined":
-        y = 74.0 * scale
-        step = spacing * scale
-        while y <= h:
-            yi = int(round(y))
-            draw.line((0, yi, w, yi), fill=line_rgb, width=max(1, int(round(0.9 * scale))))
-            y += step
-        margin_x = int(round(52.0 * scale))
-        draw.line((margin_x, 0, margin_x, h), fill=_blend_rgb((220, 120, 120), bg_rgb, 0.45), width=max(1, int(round(scale))))
+        ys = _lined_rule_ys(spacing)
+        accent_rgb = _accent_rgb(line_rgb)
+        x0 = int(round(52.0 * scale))
+        x1 = int(round((PAGE_WIDTH - 52.0) * scale))
+        for idx, y in enumerate(ys):
+            yi = int(round(y * scale))
+            is_top = idx == 0
+            is_bottom = len(ys) > 1 and idx == len(ys) - 1
+            color = accent_rgb if (is_top or is_bottom) else line_rgb
+            lw = 1.15 if is_top else (0.85 if is_bottom else 0.75)
+            draw.line((x0, yi, x1, yi), fill=color, width=max(1, int(round(lw * scale))))
     elif style in ("dot", "dotted"):
         dot_mask = Image.new("L", (w * ss, h * ss), 0)
         dot_draw = ImageDraw.Draw(dot_mask)
@@ -266,10 +282,11 @@ def export_vector_pdf(pages: list[dict[str, Any]], out_path: Path) -> None:
 
     for page in pages:
         paper = page.get("paper") or {}
-        style = paper.get("style", "grid")
-        spacing = float(paper.get("spacing", 24))
-        bg = [c / 255.0 for c in _hex_rgb(paper.get("color", "#fcfcf9"), (252, 252, 249))]
-        lc = [c / 255.0 for c in _hex_rgb(paper.get("lineColor", "#dce3ec"), (220, 227, 236))]
+        style = paper.get("style", DEFAULT_PAPER["style"])
+        spacing = float(paper.get("spacing", DEFAULT_PAPER["spacing"]))
+        bg = [c / 255.0 for c in _hex_rgb(paper.get("color", DEFAULT_PAPER["color"]), (254, 244, 195))]
+        line_rgb = _hex_rgb(paper.get("lineColor", DEFAULT_PAPER["lineColor"]), (180, 163, 110))
+        lc = [c / 255.0 for c in line_rgb]
 
         cmds: list[str] = [
             f"{bg[0]:.4f} {bg[1]:.4f} {bg[2]:.4f} rg",
@@ -290,13 +307,17 @@ def export_vector_pdf(pages: list[dict[str, Any]], out_path: Path) -> None:
                     cmds.append(f"0 {py:.2f} m {pdf_w:.2f} {py:.2f} l S")
                     y += spacing
             else:
-                y = 74.0
-                while y <= PAGE_HEIGHT:
+                ys = _lined_rule_ys(spacing)
+                ac = [c / 255.0 for c in _accent_rgb(line_rgb)]
+                x0 = 52.0 * scale
+                x1 = (PAGE_WIDTH - 52.0) * scale
+                for idx, y in enumerate(ys):
                     py = pdf_h - y * scale
-                    cmds.append(f"0 {py:.2f} m {pdf_w:.2f} {py:.2f} l S")
-                    y += spacing
-                mx = 52.0 * scale
-                cmds.append(f"0.88 0.58 0.58 RG 0.70 w {mx:.2f} 0 m {mx:.2f} {pdf_h:.2f} l S")
+                    is_top = idx == 0
+                    is_bottom = len(ys) > 1 and idx == len(ys) - 1
+                    col = ac if (is_top or is_bottom) else lc
+                    lw = 0.95 if is_top else (0.65 if is_bottom else 0.50)
+                    cmds.append(f"{col[0]:.4f} {col[1]:.4f} {col[2]:.4f} RG {lw:.2f} w {x0:.2f} {py:.2f} m {x1:.2f} {py:.2f} l S")
 
         cmds.append("1 J 1 j")
         for stroke in page.get("strokes") or []:
@@ -376,16 +397,35 @@ def _sanitize_name(raw: str) -> str:
     return cleaned or "handwriting"
 
 
+def _apply_paper_overrides(data: dict[str, Any], args: argparse.Namespace) -> None:
+    if args.paper_theme:
+        theme = PAPER_THEMES[args.paper_theme]
+        existing = data.get("paper")
+        if isinstance(existing, dict):
+            data["paper"] = {**existing, "color": theme["color"], "lineColor": theme["lineColor"]}
+        else:
+            data["paper"] = theme.copy()
+    if args.paper:
+        style = "dot" if args.paper == "dotted" else args.paper
+        existing = data.get("paper")
+        if isinstance(existing, dict):
+            data["paper"] = {**existing, "style": style}
+        else:
+            data["paper"] = {**DEFAULT_PAPER, "style": style}
+
+
 def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
     if args.spec:
         data = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         if args.layout:
             data["layout"] = args.layout
+        _apply_paper_overrides(data, args)
         return page_spec(data)
     if args.stdin:
         data = json.loads(sys.stdin.read())
         if args.layout:
             data["layout"] = args.layout
+        _apply_paper_overrides(data, args)
         return page_spec(data)
 
     text = args.text
@@ -401,15 +441,13 @@ def _spec_from_args(args: argparse.Namespace) -> dict[str, Any]:
         for para in [p.strip() for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]:
             blocks.append({"kind": "text", "text": para})
 
+    theme = args.paper_theme or "yellow"
+    base = PAPER_THEMES[theme]
+    style = "dot" if args.paper == "dotted" else (args.paper or base["style"])
     return page_spec(
         {
             "title": args.title or "Handwriting Note",
-            "paper": {
-                "style": args.paper,
-                "spacing": 24,
-                "color": "#fcfcf9",
-                "lineColor": "#dce3ec",
-            },
+            "paper": {**base, "style": style},
             "layout": args.layout or "auto",
             "blocks": blocks,
         }
@@ -573,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", help="Quick-mode document heading/title")
     parser.add_argument("--text", help="Quick-mode body text (paragraphs separated by blank lines)")
     parser.add_argument("--text-file", help="Quick-mode body text read from a UTF-8 file")
-    parser.add_argument("--paper", choices=["grid", "lined", "dotted", "blank"], default="grid", help="Quick-mode paper style")
+    parser.add_argument("--paper-theme", choices=["yellow", "white"], default=None, help="Paper color version: yellow (default, warm legal-pad style) or white")
+    parser.add_argument("--paper", choices=["grid", "lined", "dotted", "blank"], default=None, help="Paper style override (quick-mode default: lined)")
     parser.add_argument("--layout", choices=["auto", "compact", "flow"], default=None, help="Page spatial layout mode (auto, compact, or flow)")
     parser.add_argument("--out-dir", default=".", help="Output directory (default: current working directory)")
     parser.add_argument("--name", help="Output filename stem (default: sanitized title)")
