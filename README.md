@@ -144,3 +144,45 @@ You can render personal handwriting (PNG, vector PDF, or unwrapped `.slate-noteb
 ```
 
 Use `--spec path/to/spec.json` or `--stdin` for multi-block `PageSpec` documents (`heading`, `text`, `math`, `plot`, `table`, `tree`, `diagram`), and `--list-profiles` to inspect available profiles.
+
+## Phone workflow (Telegram bot on OCI)
+
+You can draft and render sheets from your phone with your laptop off using `bot/telegram_bot.py` (`nh-bot.service`, deployed via `deploy/oci/`). It drafts `timmy-voice` prose via the Gemini free tier (`gemini-2.5-flash`), runs pre-flight validation, and renders on a warm Google Colab T4 session (`nh-oci`) that auto-stops after **30 minutes idle**.
+
+### Telegram commands
+
+| Command | Action |
+| --- | --- |
+| `/start` or `/help` | Show quick usage and supported file types |
+| `/status` | Check Colab T4 session state (warm/idle countdown/stopped) and active draft |
+| `/new` | Clear the active draft so the next prompt starts a fresh sheet |
+| `/new <prompt>` | Immediately start a fresh draft, replacing any active draft |
+| `/cancel` | Clear the active draft |
+| `/stopgpu` | Stop the warm Colab T4 session (`nh-oci`) immediately |
+
+### Phone workflow
+
+1. **Send input:** Upload a `.pptx`, `.pdf`, photo/image (`.png`, `.jpg`, `.webp`), `.txt`, or `.md` file (20 MB max) with an optional caption, or send a plain-text prompt.
+2. **Review & revise:** The bot returns a `timmy-voice` preview (no em-dashes, concise handwritten length). Reply with plain text to tweak the active draft, or tap **Shorter**, **More Detail**, or **Cancel**.
+3. **Render & download:** Tap **Render Yellow** or **Render White**. The bot sends **PNG previews** in chat, the **vector PDF**, and a **Send .slate-notebook** button (keeps the latest 10 jobs).
+
+### OCI maintenance (run via SSH on `<oci-host>`)
+
+```bash
+# View recent logs
+sudo journalctl -u nh-bot.service -n 30 --no-pager
+
+# Restart service
+sudo systemctl restart nh-bot.service
+
+# Update code and restart
+git -C /opt/nh-bot/repo pull --ff-only && sudo systemctl restart nh-bot.service
+
+# Re-authenticate Colab OAuth if token expires
+PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring \
+  XDG_DATA_HOME=/opt/nh-bot/keyring \
+  XDG_CONFIG_HOME=/opt/nh-bot/config \
+  /opt/nh-bot/.venv/bin/colab usage
+```
+
+Do not share the same Telegram bot token with another `getUpdates` poller (such as `approval-bridge.service`), or Telegram will return `409 Conflict`. Outbound-only alert senders (like Alertmanager) can share the token safely.
