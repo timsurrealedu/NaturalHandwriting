@@ -58,6 +58,12 @@ PAGESPEC JSON SCHEMA (return JSON ONLY, no markdown fences):
   ]
 }
 
+STRICT GROUNDING (ANTI-HALLUCINATION, MANDATORY):
+- Answer ONLY the exact exercise, question(s), or topic actually present in the attached slides/document or user prompt.
+- NEVER invent, substitute, or hallucinate a generic textbook exercise (such as Climbing Stairs or Fibonacci) if the attachment asks a different question.
+- Preserve the exact problem numbers, variable names, arrays, constraints, and inputs given in the source slides or images.
+- If the user asks to solve an exercise from an attached file and NO exercise question is visible in the extracted text or attached images, do NOT make up a problem: output a single text block stating which slide numbers were read and asking the user to send a screenshot or PDF of the exercise slide.
+
 RENDERER SAFETY RULES (MANDATORY):
 - NEVER use underscores "_" outside $...$ math (use camelCase like currMax, maxP, minP instead of curr_max).
 - Wrap operators like <=, >=, !=, ->, == inside inline $...$ LaTeX when writing math, or use plain words ("kurang dari sama dengan", "to") in prose.
@@ -65,7 +71,7 @@ RENDERER SAFETY RULES (MANDATORY):
 - Do NOT insert manual mid-sentence newlines in prose paragraphs; the renderer wraps full lines automatically.
 - Keep diagram coordinates compact starting near (0, 0) (around 260-340 px wide).
 - For pseudocode blocks, set "layout": {"breakBefore": true} so blocks stay intact on one page.
-- For pseudocode blocks, indent loop and conditional bodies with 4 spaces (for numbered CLRS lines put 4 extra spaces after the line number, e.g. "5     dp[i] = dp[i-1] + dp[i-2]"; for unnumbered lines use "    dp[i] = ..."). Keep single-line "if n = 1 return 1" unindented.
+- For pseudocode blocks, indent loop and conditional bodies with 4 spaces (for numbered CLRS lines put 4 extra spaces after the line number, e.g. "5     res[i] = val[i]"; for unnumbered lines use "    res[i] = ..."). Keep single-line "if n = 1 return 1" unindented.
 - Allowed layout modes: "auto" or "compact". Do not emit paper colors unless the user explicitly asked.
 """
 
@@ -317,7 +323,10 @@ def draft_spec(
     if ingest is not None:
         if ingest.text_context:
             parts.append({"text": f"Attached source content:\n{ingest.text_context}"})
-        for mime, blob in ingest.attachments:
+        labels = getattr(ingest, "attachment_labels", None) or []
+        for idx, (mime, blob) in enumerate(ingest.attachments):
+            if idx < len(labels) and labels[idx]:
+                parts.append({"text": labels[idx]})
             parts.append({
                 "inline_data": {
                     "mime_type": mime,

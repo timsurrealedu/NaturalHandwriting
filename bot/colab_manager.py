@@ -48,6 +48,40 @@ def _is_dead_session_error(text: str) -> bool:
     return any(m in low for m in _DEAD_SESSION_MARKERS)
 
 
+def _parse_renderer_json(raw_stdout: str) -> dict[str, Any]:
+    """Parse JSON from render_handwriting.py --json even if noisy logs preceded it."""
+    text = (raw_stdout or "").strip()
+    if not text:
+        raise RuntimeError("Renderer returned empty stdout.")
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    # Scan backwards for the last valid top-level JSON object (preferring one with 'outputs').
+    fallback_obj: dict[str, Any] | None = None
+    pos = len(text)
+    while True:
+        idx = text.rfind("{", 0, pos)
+        if idx == -1:
+            break
+        try:
+            candidate, end = decoder.raw_decode(text, idx)
+            if isinstance(candidate, dict) and not text[end:].strip():
+                if "outputs" in candidate:
+                    return candidate
+                if fallback_obj is None:
+                    fallback_obj = candidate
+        except json.JSONDecodeError:
+            pass
+        pos = idx
+    if fallback_obj is not None:
+        return fallback_obj
+    raise RuntimeError(f"Renderer returned invalid JSON: {text[:300]}")
+
+
 class ColabRenderManager:
     def __init__(
         self,
@@ -195,10 +229,7 @@ class ColabRenderManager:
                     self._session_active = True
                     self._last_used = time.monotonic()
 
-                try:
-                    return json.loads((proc.stdout or "").strip())
-                except json.JSONDecodeError as exc:
-                    raise RuntimeError(f"Renderer returned invalid JSON: {(proc.stdout or '')[:300]}") from exc
+                return _parse_renderer_json(proc.stdout or "")
             finally:
                 with self._state_lock:
                     self._rendering = False

@@ -70,6 +70,52 @@ class IngestTests(unittest.TestCase):
         self.assertIn("Speaker note", res.text_context)
         self.assertEqual(res.attachments, [("image/png", b"\x89PNGimg")])
 
+    def test_pptx_grouped_shapes_xml_and_template_logo_deduplication(self):
+        import xml.etree.ElementTree as ET
+
+        logo_blob = b"\x89PNG" + b"L" * 8000  # repeated on every slide -> must be filtered out
+        exercise_blob = b"\x89PNG" + b"E" * 9000  # unique image on last exercise slide -> must be kept!
+
+        slides = []
+        for idx in range(1, 16):
+            logo_pic = SimpleNamespace(
+                has_text_frame=False,
+                has_table=False,
+                shape_type=13,
+                image=SimpleNamespace(content_type="image/png", blob=logo_blob),
+            )
+            shapes = [logo_pic]
+            elem = None
+            if idx == 15:
+                inner_box = SimpleNamespace(
+                    has_text_frame=True,
+                    text_frame=SimpleNamespace(paragraphs=[SimpleNamespace(text="Exercise 1: Compute LCS of X and Y")]),
+                    has_table=False,
+                    shape_type=1,
+                )
+                group = SimpleNamespace(has_text_frame=False, has_table=False, shape_type=6, shapes=[inner_box])
+                ex_pic = SimpleNamespace(
+                    has_text_frame=False,
+                    has_table=False,
+                    shape_type=13,
+                    image=SimpleNamespace(content_type="image/png", blob=exercise_blob),
+                )
+                shapes.extend([group, ex_pic])
+                elem = ET.fromstring(
+                    '<p:sld xmlns:p="urn:p" xmlns:m="urn:m"><m:oMath><m:t>T(n)=2T(n/2)+n</m:t></m:oMath></p:sld>'
+                )
+            slides.append(SimpleNamespace(shapes=shapes, _element=elem, notes_slide=None))
+
+        fake_pptx = SimpleNamespace(Presentation=lambda _bio: SimpleNamespace(slides=slides))
+        with patch.dict(sys.modules, {"pptx": fake_pptx}):
+            res = ingest.ingest_bytes("lecture.pptx", b"fake-pptx")
+
+        self.assertIn("Exercise 1: Compute LCS of X and Y", res.text_context)
+        self.assertIn("T(n)=2T(n/2)+n", res.text_context)
+        self.assertEqual(res.attachments, [("image/png", exercise_blob)])
+        self.assertEqual(res.attachment_labels, ["Image from Slide 15 (Exercise/Assignment slide)"])
+        self.assertIn("filtered 15 repeated/template logo(s)", res.summary)
+
 
 class DrafterTests(unittest.TestCase):
     def test_sanitize_spec_prose_preserves_inline_math(self):
@@ -222,6 +268,18 @@ class ColabManagerTests(unittest.TestCase):
                 with self.assertRaises(colab_manager.ColabAuthError):
                     mgr.render_spec(spec, out_dir=root / "out2")
             self.assertEqual(auth_calls[0], 1)
+
+    def test_parse_renderer_json_handles_noisy_colab_stdout(self):
+        noisy = (
+            "[colab] Uploaded '/tmp/nh_colab/nh_job.tar.gz' to '/content/nh_job.tar.gz'\n"
+            "[colab] Installing missing packages: pytorch-lightning\n"
+            "FutureWarning: Importing from timm.models.helpers is deprecated\n"
+            '{\n  "pages": 1,\n  "strokes": 42,\n  "outputs": {"png": ["a.png"], "pdf": "a.pdf", "slate": null}\n}\n'
+        )
+        parsed = colab_manager._parse_renderer_json(noisy)
+        self.assertEqual(parsed["pages"], 1)
+        self.assertEqual(parsed["strokes"], 42)
+        self.assertEqual(parsed["outputs"]["pdf"], "a.pdf")
 
 
 class FakeTelegram:

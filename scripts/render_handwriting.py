@@ -685,23 +685,23 @@ def _render_via_colab(
                 new_cmd.extend(["--gpu", gpu])
             if show_progress:
                 print(f"[colab] Provisioning session {sess} (gpu={gpu})...", file=sys.stderr, flush=True)
-            subprocess.run(new_cmd, check=True)
+            subprocess.run(new_cmd, stdout=sys.stderr, check=True)
 
         try:
             if fresh_bundle:
                 if show_progress:
                     print(f"[colab] Uploading job bundle ({job_tar.stat().st_size // 1024} KB)...", file=sys.stderr, flush=True)
-                subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], check=True)
+                subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], stdout=sys.stderr, check=True)
             else:
                 if show_progress:
                     print(f"[colab] Uploading spec.json ({len(spec_bytes)} bytes)...", file=sys.stderr, flush=True)
-                subprocess.run([colab_bin, "upload", "-s", sess, str(spec_file), "/content/nh_work/spec.json"], check=True)
+                subprocess.run([colab_bin, "upload", "-s", sess, str(spec_file), "/content/nh_work/spec.json"], stdout=sys.stderr, check=True)
             if show_progress:
                 print(f"[colab] Running remote render on {sess} (timeout={colab_timeout}s)...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "exec", "--timeout", str(colab_timeout), "-s", sess, "-f", str(runner_py)], check=True)
+            subprocess.run([colab_bin, "exec", "--timeout", str(colab_timeout), "-s", sess, "-f", str(runner_py)], stdout=sys.stderr, check=True)
             if show_progress:
                 print("[colab] Downloading rendered outputs...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)], check=True)
+            subprocess.run([colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)], stdout=sys.stderr, check=True)
         finally:
             if managed:
                 subprocess.run([colab_bin, "stop", "-s", sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
