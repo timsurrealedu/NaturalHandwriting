@@ -98,6 +98,29 @@ class DrafterTests(unittest.TestCase):
         self.assertIn("$x_1 + y_2 = z$", txt)
         self.assertEqual(clean["blocks"][1]["latex"], "curr_max = x_1 + y_2")
 
+    def test_sanitize_removes_informal_indonesian_slang_outside_math(self):
+        self.assertIn("cuma", drafter.SYSTEM_PROMPT.lower())
+        self.assertIn("doang", drafter.SYSTEM_PROMPT.lower())
+        raw = {
+            "title": "Cuma Catatan",
+            "blocks": [
+                {
+                    "kind": "text",
+                    "text": (
+                        "Cuma ini doang yang nggak susah, gak perlu ribet, udah jelas banget. "
+                        "Gimana kalo kita pake cara ini aja, emang bikin cepat dan cek $cuma + doang$."
+                    ),
+                }
+            ],
+        }
+        clean = drafter.sanitize_spec_prose(raw)
+        self.assertEqual(clean["title"], "Hanya Catatan")
+        txt = clean["blocks"][0]["text"]
+        self.assertIn("Hanya ini saja yang tidak susah", txt)
+        self.assertIn("tidak perlu ribet, sudah jelas sangat", txt)
+        self.assertIn("Bagaimana jika kita memakai cara ini saja, memang membuat cepat", txt)
+        self.assertIn("$cuma + doang$", txt)
+
     def test_sanitize_spec_prose_preserves_multiline_pseudocode_indent(self):
         raw = {
             "title": "Pseudocode",

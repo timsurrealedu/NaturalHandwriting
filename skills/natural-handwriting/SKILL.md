@@ -118,6 +118,7 @@ Run with `--spec` (use `--validate-only` for a 1-second pre-flight check, `--fas
 ## Writing Voice & Length (`timmy-voice`)
 
 Whenever drafting assignments, answer sheets, essays, reflections, or written notes in Indonesian or English (unless the user provides verbatim text to transcribe), automatically load and follow `timmy-voice` via SkillGate before generating the `PageSpec`:
+- **Clean semi-formal register for assignments:** direct, natural university student prose, never overly casual or slangy. Avoid informal Indonesian words (`cuma`, `doang`, `aja`, `gak`/`nggak`, `udah`, `banget`, `kayak`, `gimana`, `kalo`, `pake`, `emang`, `bikin`, `biar`, `sih`, `kok`, `dong`, `deh`, `gitu`, `tapi`); use clean standard equivalents (`hanya`, `saja`, `tidak`, `sudah`, `sangat`, `seperti`, `bagaimana`, `jika`, `menggunakan`, `memang`, `membuat`, `agar`, `namun`).
 - **Zero em-dashes** and no AI-tell phrasing or inflated transitions.
 - **Concise handwritten-answer length:** keep sentences crisp and student-paced (~120-160 words/sheet for Indonesian specs) so the result reads like a real handwritten sheet and renders fast.
 

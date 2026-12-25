@@ -29,6 +29,11 @@ TIMMY'S 7 VOICE LAWS (MANDATORY):
 6. Concrete examples and pragmatic middle ground. Ground abstractions in short real examples.
 7. Concrete, quiet endings. Stop on the last concrete step or result. Never add "Kesimpulannya...", "Pada akhirnya...", or "Overall...".
 
+ASSIGNMENT REGISTER (MANDATORY, SEMI-FORMAL):
+- Always write assignments and answer sheets in clean semi-formal Indonesian/English university register (timmy-voice Academic/Assignment mode). Keep it direct and natural, never chatty or slangy.
+- NEVER use overly informal Indonesian slang: cuma, doang, aja, gak, nggak, ga, udah, banget, kayak, kaya (meaning seperti), gimana, kalo, pake, emang, bikin, biar, sih, kok, nih, tuh, dong, deh, gitu, tapi.
+- Use clean standard equivalents instead: hanya, saja, tidak, sudah, sangat, seperti, bagaimana, jika, menggunakan, memang, membuat, agar, namun.
+
 HANDWRITTEN LENGTH BUDGET:
 - Keep Indonesian prose concise: about 120-160 words per sheet (short, crisp student answers suited for lined A4 paper).
 - Show clean math steps without filler commentary.
@@ -80,6 +85,37 @@ def _snake_to_camel(match: re.Match[str]) -> str:
     return parts[0] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
 
 
+_SLANG_REPLACEMENTS = {
+    "cuma": "hanya",
+    "doang": "saja",
+    "aja": "saja",
+    "nggak": "tidak",
+    "ngga": "tidak",
+    "gak": "tidak",
+    "udah": "sudah",
+    "banget": "sangat",
+    "gimana": "bagaimana",
+    "kalo": "jika",
+    "pake": "memakai",
+    "emang": "memang",
+    "bikin": "membuat",
+}
+_SLANG_RE = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in _SLANG_REPLACEMENTS) + r")\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _replace_slang(match: re.Match[str]) -> str:
+    word = match.group(0)
+    repl = _SLANG_REPLACEMENTS[word.lower()]
+    if word.isupper():
+        return repl.upper()
+    if word[0].isupper():
+        return repl[:1].upper() + repl[1:]
+    return repl
+
+
 def _sanitize_prose_segment(seg: str) -> str:
     s = seg.replace("\u00a0", " ")
     s = s.replace("\u2014", ", ").replace("\u2013", ", ")
@@ -89,6 +125,8 @@ def _sanitize_prose_segment(seg: str) -> str:
     s = s.replace("\u2026", "...")
     s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
     s = s.replace("`", "")
+    # Replace unambiguous informal Indonesian slang while keeping casing intact.
+    s = _SLANG_RE.sub(_replace_slang, s)
     # Convert snake_case identifiers to camelCase and remove stray '_' pad tokens.
     s = re.sub(r"\b[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+\b", _snake_to_camel, s)
     s = s.replace("_", "")
@@ -306,7 +344,8 @@ def revise_spec(
     parts = [{
         "text": (
             f"Revision instruction: {instruction.strip()}\n"
-            "Preserve unaffected answers and keep timmy-voice rules (zero em-dashes, no underscores outside $...$).\n\n"
+            "Preserve unaffected answers and keep semi-formal timmy-voice rules (zero em-dashes, no underscores outside $...$, "
+            "no informal slang like cuma, doang, aja, gak, nggak, udah, banget, kayak, gimana, kalo, pake, emang, bikin, biar, sih, kok, dong, deh, gitu).\n\n"
             f"Current PageSpec JSON:\n{json.dumps(current_spec, ensure_ascii=False)}"
         )
     }]
