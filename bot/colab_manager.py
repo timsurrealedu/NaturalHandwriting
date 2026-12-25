@@ -1,0 +1,250 @@
+"""Serialized warm Colab T4 session manager with dead-session retry and idle auto-stop."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+import time
+from typing import Any, Callable
+
+
+class ColabAuthError(RuntimeError):
+    pass
+
+
+_AUTH_MARKERS = (
+    "invalid_grant",
+    "re-authenticate",
+    "authorization code",
+    "keyring",
+    "no credentials",
+    "unauthenticated",
+    "login required",
+    "could not read the oauth token",
+    "401 unauthorized",
+)
+
+_DEAD_SESSION_MARKERS = (
+    "not found",
+    "no such session",
+    "session does not exist",
+    "terminated",
+    "disconnected",
+    "not running",
+    "expired",
+)
+
+
+def _is_auth_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(m in low for m in _AUTH_MARKERS)
+
+
+def _is_dead_session_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(m in low for m in _DEAD_SESSION_MARKERS)
+
+
+class ColabRenderManager:
+    def __init__(
+        self,
+        repo_root: Path,
+        python_bin: str,
+        data_dir: Path,
+        session_name: str = "nh-oci",
+        gpu: str = "T4",
+        idle_minutes: int = 30,
+        colab_timeout: int = 1800,
+        on_idle_stop: Callable[[str], None] | None = None,
+    ):
+        self.repo_root = Path(repo_root)
+        self.python_bin = str(python_bin)
+        self.data_dir = Path(data_dir)
+        self.session_name = session_name
+        self.gpu = gpu
+        self.idle_minutes = max(1, int(idle_minutes))
+        self.colab_timeout = int(colab_timeout)
+        self.on_idle_stop = on_idle_stop
+
+        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._session_active = False
+        self._rendering = False
+        self._last_used = 0.0
+        self._stop_event = threading.Event()
+        self._watcher: threading.Thread | None = None
+
+    def _colab_bin(self) -> str:
+        found = shutil.which("colab")
+        if found:
+            return found
+        sibling = Path(self.python_bin).parent / "colab"
+        if sibling.is_file():
+            return str(sibling)
+        raise RuntimeError("colab CLI not found in PATH or bot venv.")
+
+    def _run(self, cmd: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        bin_dir = str(Path(self.python_bin).parent)
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+
+    def _create_session(self) -> None:
+        colab = self._colab_bin()
+        cmd = [colab, "new", "-s", self.session_name]
+        if self.gpu and self.gpu.lower() != "none":
+            cmd.extend(["--gpu", self.gpu])
+        proc = self._run(cmd, timeout=180)
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode != 0:
+            if _is_auth_error(combined):
+                raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
+            raise RuntimeError(f"Failed to start Colab session {self.session_name}: {combined.strip()[:400]}")
+        with self._state_lock:
+            self._session_active = True
+            self._last_used = time.monotonic()
+
+    def ensure_session(self) -> None:
+        with self._state_lock:
+            active = self._session_active
+        if active:
+            return
+        colab = self._colab_bin()
+        listed = self._run([colab, "list"], timeout=60)
+        list_out = (listed.stdout or "") + "\n" + (listed.stderr or "")
+        if _is_auth_error(list_out):
+            raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
+        if listed.returncode == 0 and self.session_name in (listed.stdout or ""):
+            with self._state_lock:
+                self._session_active = True
+                self._last_used = time.monotonic()
+            return
+        self._create_session()
+
+    def stop_session(self) -> bool:
+        with self._lock:
+            return self._stop_session_unlocked()
+
+    def _stop_session_unlocked(self) -> bool:
+        colab = self._colab_bin()
+        proc = self._run([colab, "stop", "-s", self.session_name], timeout=60)
+        with self._state_lock:
+            was_active = self._session_active
+            self._session_active = False
+        return proc.returncode == 0 or was_active
+
+    def _invoke_cli(self, spec_path: Path, out_dir: Path, paper_theme: str, fast: bool) -> subprocess.CompletedProcess[str]:
+        cmd = [
+            self.python_bin,
+            str(self.repo_root / "scripts" / "render_handwriting.py"),
+            "--data-dir", str(self.data_dir),
+            "--spec", str(spec_path),
+            "--backend", "colab",
+            "--no-local-fallback",
+            "--colab-gpu", self.gpu,
+            "--colab-session", self.session_name,
+            "--colab-timeout", str(self.colab_timeout),
+            "--paper-theme", paper_theme,
+            "--formats", "png,pdf,slate",
+            "--out-dir", str(out_dir),
+            "--json",
+        ]
+        if fast:
+            cmd.append("--fast")
+        return self._run(cmd, timeout=self.colab_timeout + 300)
+
+    def render_spec(
+        self,
+        spec: dict[str, Any],
+        out_dir: Path,
+        paper_theme: str = "yellow",
+        fast: bool = True,
+    ) -> dict[str, Any]:
+        """Render spec on the warm Colab T4 session, retrying once if the session expired."""
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = out_dir / "spec.json"
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+
+        with self._lock:
+            with self._state_lock:
+                self._rendering = True
+            try:
+                self.ensure_session()
+                proc = self._invoke_cli(spec_path, out_dir, paper_theme, fast)
+                if proc.returncode != 0:
+                    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                    if _is_auth_error(combined):
+                        raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
+                    if _is_dead_session_error(combined):
+                        self._stop_session_unlocked()
+                        self._create_session()
+                        proc = self._invoke_cli(spec_path, out_dir, paper_theme, fast)
+                        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                        if proc.returncode != 0:
+                            if _is_auth_error(combined):
+                                raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
+                            raise RuntimeError(f"Render failed after session restart: {combined.strip()[-600:]}")
+                    else:
+                        raise RuntimeError(f"Render failed: {combined.strip()[-600:]}")
+
+                with self._state_lock:
+                    self._session_active = True
+                    self._last_used = time.monotonic()
+
+                try:
+                    return json.loads((proc.stdout or "").strip())
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(f"Renderer returned invalid JSON: {(proc.stdout or '')[:300]}") from exc
+            finally:
+                with self._state_lock:
+                    self._rendering = False
+
+    def status(self) -> dict[str, Any]:
+        with self._state_lock:
+            active = self._session_active
+            rendering = self._rendering
+            last_used = self._last_used
+        idle_rem = None
+        if active and not rendering and last_used > 0:
+            elapsed = time.monotonic() - last_used
+            idle_rem = max(0, int(round((self.idle_minutes * 60 - elapsed) / 60)))
+        return {
+            "session_name": self.session_name,
+            "active": active,
+            "rendering": rendering,
+            "idle_remaining_min": idle_rem,
+        }
+
+    def start_idle_watcher(self) -> None:
+        if self._watcher is not None and self._watcher.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.wait(60.0):
+                with self._state_lock:
+                    should_stop = (
+                        self._session_active
+                        and not self._rendering
+                        and self._last_used > 0
+                        and (time.monotonic() - self._last_used) >= self.idle_minutes * 60
+                    )
+                if should_stop:
+                    try:
+                        self.stop_session()
+                        if self.on_idle_stop:
+                            self.on_idle_stop(self.session_name)
+                    except Exception:
+                        pass
+
+        self._watcher = threading.Thread(target=_loop, name="colab-idle-watcher", daemon=True)
+        self._watcher.start()
+
+    def stop_idle_watcher(self) -> None:
+        self._stop_event.set()
+        if self._watcher is not None:
+            self._watcher.join(timeout=2.0)

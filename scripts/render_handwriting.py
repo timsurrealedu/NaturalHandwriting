@@ -57,8 +57,9 @@ def default_data_dir() -> Path:
 
 def _has_personal_checkpoint(data_dir: Path, profile_id: str) -> bool:
     prof_ckpt = data_dir / "profiles" / profile_id / "personal_stroke_denoiser.pt"
+    models_prof_ckpt = data_dir / "models" / "profiles" / profile_id / "personal_stroke_denoiser.pt"
     shared_ckpt = data_dir / "personal_stroke_denoiser.pt"
-    return prof_ckpt.is_file() or shared_ckpt.is_file()
+    return prof_ckpt.is_file() or models_prof_ckpt.is_file() or shared_ckpt.is_file()
 
 
 def list_profiles(store: Store, data_dir: Path) -> list[dict[str, Any]]:
@@ -90,7 +91,10 @@ def select_profile(store: Store, data_dir: Path, selector: str | None) -> dict[s
         raise RuntimeError(f"Profile {selector!r} not found. Available: {available}")
     for p in profiles:
         pid = str(p.get("id", ""))
-        if (data_dir / "profiles" / pid / "personal_stroke_denoiser.pt").is_file():
+        if (
+            (data_dir / "profiles" / pid / "personal_stroke_denoiser.pt").is_file()
+            or (data_dir / "models" / "profiles" / pid / "personal_stroke_denoiser.pt").is_file()
+        ):
             return p
     for p in profiles:
         if _has_personal_checkpoint(data_dir, str(p.get("id", ""))):
@@ -743,6 +747,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--colab-gpu", default="T4", help="Colab GPU type when using --backend colab (default: T4; use none for CPU)")
     parser.add_argument("--colab-session", default=None, help="Optional existing Colab session name to reuse")
     parser.add_argument("--colab-timeout", type=int, default=1800, help="Colab exec timeout in seconds (default: 1800)")
+    parser.add_argument("--no-local-fallback", action="store_true", help="Fail immediately if --backend colab errors instead of falling back to local CPU")
     parser.add_argument("--fast", action="store_true", help="Enable faster prose verification caps and accept passing prose in Round 1")
     parser.add_argument("--validate-only", action="store_true", help="Validate spec charset and inline math without rendering")
     parser.add_argument("--progress", action="store_true", help="Print block progress to stderr")
@@ -823,6 +828,9 @@ def main(argv: list[str] | None = None) -> int:
             total_strokes = int(meta.get("strokes", 0))
             warnings = list(meta.get("warnings") or [])
         except Exception as exc:
+            if args.no_local_fallback:
+                print(f"[colab] {exc}", file=sys.stderr, flush=True)
+                return 3
             print(f"[colab] {exc}; falling back to local execution", file=sys.stderr, flush=True)
             written = None
 

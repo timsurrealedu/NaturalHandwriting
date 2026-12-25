@@ -1,0 +1,352 @@
+"""Unit tests for the NaturalHandwriting OCI Telegram bot package."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from bot import colab_manager, drafter, ingest, telegram_bot
+from backend.storage import Store
+from scripts import render_handwriting
+
+
+class IngestTests(unittest.TestCase):
+    def test_pdf_image_text_and_rejections(self):
+        res_pdf = ingest.ingest_bytes("sheet.pdf", b"%PDF-1.4 fake", "application/pdf")
+        self.assertEqual(res_pdf.attachments, [("application/pdf", b"%PDF-1.4 fake")])
+
+        res_png = ingest.ingest_bytes("q1.png", b"\x89PNGfake")
+        self.assertEqual(res_png.attachments, [("image/png", b"\x89PNGfake")])
+
+        res_txt = ingest.ingest_bytes("notes.md", "Halo dunia".encode("utf-8"))
+        self.assertEqual(res_txt.text_context, "Halo dunia")
+        self.assertEqual(res_txt.attachments, [])
+
+        with self.assertRaises(ValueError):
+            ingest.ingest_bytes("empty.txt", b"")
+        with self.assertRaises(ValueError):
+            ingest.ingest_bytes("bad.exe", b"mz")
+        with self.assertRaises(ValueError):
+            ingest.ingest_bytes("huge.pdf", b"x" * (ingest.MAX_UPLOAD_BYTES + 1))
+
+    def test_pptx_extraction_with_mock_presentation(self):
+        para = SimpleNamespace(text="Slide title here")
+        text_shape = SimpleNamespace(
+            has_text_frame=True,
+            text_frame=SimpleNamespace(paragraphs=[para]),
+            has_table=False,
+            shape_type=1,
+        )
+        row = SimpleNamespace(cells=[SimpleNamespace(text="A"), SimpleNamespace(text="B")])
+        table_shape = SimpleNamespace(
+            has_text_frame=False,
+            has_table=True,
+            table=SimpleNamespace(rows=[row]),
+            shape_type=19,
+        )
+        pic_shape = SimpleNamespace(
+            has_text_frame=False,
+            has_table=False,
+            shape_type=13,
+            image=SimpleNamespace(content_type="image/png", blob=b"\x89PNGimg"),
+        )
+        slide = SimpleNamespace(
+            shapes=[text_shape, table_shape, pic_shape],
+            notes_slide=SimpleNamespace(notes_text_frame=SimpleNamespace(text="Speaker note")),
+        )
+        fake_pptx = SimpleNamespace(Presentation=lambda _bio: SimpleNamespace(slides=[slide]))
+        with patch.dict(sys.modules, {"pptx": fake_pptx}):
+            res = ingest.ingest_bytes("deck.pptx", b"fake-pptx-bytes")
+        self.assertIn("Slide 1", res.text_context)
+        self.assertIn("Slide title here", res.text_context)
+        self.assertIn("A | B", res.text_context)
+        self.assertIn("Speaker note", res.text_context)
+        self.assertEqual(res.attachments, [("image/png", b"\x89PNGimg")])
+
+
+class DrafterTests(unittest.TestCase):
+    def test_sanitize_spec_prose_preserves_inline_math(self):
+        raw = {
+            "title": "Tugas — Dasar; **Bab 1**",
+            "blocks": [
+                {
+                    "kind": "text",
+                    "text": "Nilai curr_max adalah “penting” — cek $x_1 + y_2 = z$; gunakan `maxP`.",
+                },
+                {
+                    "kind": "math",
+                    "latex": "curr_max = x_1 + y_2",
+                },
+            ],
+        }
+        clean = drafter.sanitize_spec_prose(raw)
+        self.assertNotIn("—", clean["title"])
+        self.assertNotIn(";", clean["title"])
+        self.assertNotIn("**", clean["title"])
+        txt = clean["blocks"][0]["text"]
+        self.assertNotIn("—", txt)
+        self.assertNotIn(";", txt)
+        self.assertNotIn("`", txt)
+        self.assertIn("currMax", txt)
+        self.assertIn("$x_1 + y_2 = z$", txt)
+        self.assertEqual(clean["blocks"][1]["latex"], "curr_max = x_1 + y_2")
+
+    def test_draft_spec_auto_repairs_once_and_formats_preview(self):
+        responses = [
+            json.dumps({"title": "Bad Draft", "blocks": [{"kind": "bogus", "text": "x"}]}),
+            json.dumps({
+                "title": "Good Draft",
+                "blocks": [
+                    {"kind": "heading", "text": "1. Definisi"},
+                    {"kind": "text", "text": "Algoritma ini berjalan cepat — nilai curr_max dihitung sekali."},
+                ],
+            }),
+        ]
+        with patch.object(drafter, "_call_gemini", side_effect=responses) as mock_call:
+            spec = drafter.draft_spec("fake-key", "Explain briefly")
+        self.assertEqual(mock_call.call_count, 2)
+        self.assertEqual(spec["title"], "Good Draft")
+        self.assertNotIn("—", spec["blocks"][1]["text"])
+        self.assertIn("currMax", spec["blocks"][1]["text"])
+        preview = drafter.format_spec_preview(spec, max_chars=80)
+        self.assertLessEqual(len(preview), 80)
+
+    def test_revise_spec_updates_draft(self):
+        cur = {"title": "Sheet", "blocks": [{"kind": "text", "text": "Versi awal."}]}
+        with patch.object(
+            drafter,
+            "_call_gemini",
+            return_value=json.dumps({"title": "Sheet", "blocks": [{"kind": "text", "text": "Versi pendek."}]}),
+        ):
+            revised = drafter.revise_spec("fake-key", cur, "shorten")
+        self.assertEqual(revised["blocks"][0]["text"], "Versi pendek.")
+
+
+class ColabManagerTests(unittest.TestCase):
+    def test_dead_session_recovers_once_and_auth_error_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = colab_manager.ColabRenderManager(
+                repo_root=root,
+                python_bin=sys.executable,
+                data_dir=root / "data",
+                session_name="nh-oci",
+                idle_minutes=30,
+            )
+            spec = {"title": "Test", "blocks": [{"kind": "text", "text": "Hi"}]}
+
+            cmds = []
+            attempt = [0]
+
+            def fake_run(cmd, timeout=120):
+                cmds.append(cmd)
+                if "list" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="nh-oci\n", stderr="")
+                if "stop" in cmd or "new" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                attempt[0] += 1
+                if attempt[0] == 1:
+                    return subprocess.CompletedProcess(cmd, 3, stdout="", stderr="Session not found")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps({"pages": 1, "strokes": 10, "warnings": [], "outputs": {"png": [], "pdf": None, "slate": None}}),
+                    stderr="",
+                )
+
+            with (
+                patch.object(mgr, "_colab_bin", return_value="/usr/bin/colab"),
+                patch.object(mgr, "_run", side_effect=fake_run),
+            ):
+                res = mgr.render_spec(spec, out_dir=root / "out")
+            self.assertEqual(res["pages"], 1)
+            self.assertEqual(attempt[0], 2)
+            self.assertTrue(any("new" in c for c in cmds))
+
+            # Auth error must raise ColabAuthError immediately without retrying.
+            auth_calls = [0]
+
+            def fake_auth_fail(cmd, timeout=120):
+                auth_calls[0] += 1
+                return subprocess.CompletedProcess(cmd, 3, stdout="", stderr="invalid_grant: re-authenticate")
+
+            with (
+                patch.object(mgr, "_colab_bin", return_value="/usr/bin/colab"),
+                patch.object(mgr, "_run", side_effect=fake_auth_fail),
+            ):
+                with self.assertRaises(colab_manager.ColabAuthError):
+                    mgr.render_spec(spec, out_dir=root / "out2")
+            self.assertEqual(auth_calls[0], 1)
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.messages = []
+        self.photos = []
+        self.documents = []
+        self.callbacks = []
+
+    def send_message(self, chat_id, text, reply_markup=None):
+        self.messages.append((str(chat_id), text, reply_markup))
+
+    def send_photo(self, chat_id, path, caption=""):
+        self.photos.append((str(chat_id), Path(path), caption))
+
+    def send_document(self, chat_id, path, caption="", reply_markup=None):
+        self.documents.append((str(chat_id), Path(path), caption, reply_markup))
+
+    def answer_callback(self, callback_id, text=""):
+        self.callbacks.append((callback_id, text))
+
+    def download_file(self, file_id):
+        return "notes.txt", b"Q1: Jelaskan enkripsi."
+
+
+class TelegramBotTests(unittest.TestCase):
+    def test_allowlist_draft_revise_render_and_slate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            state_dir = root / "state"
+            tg = FakeTelegram()
+
+            class FakeColab:
+                def __init__(self):
+                    self.stopped = 0
+
+                def status(self):
+                    return {"session_name": "nh-oci", "active": True, "rendering": False, "idle_remaining_min": 25}
+
+                def stop_session(self):
+                    self.stopped += 1
+                    return True
+
+                def render_spec(self, spec, out_dir, paper_theme="yellow", fast=True):
+                    out_dir = Path(out_dir)
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    png = out_dir / "sheet.png"
+                    pdf = out_dir / "sheet.pdf"
+                    slate = out_dir / "sheet.slate-notebook"
+                    png.write_bytes(b"\x89PNG")
+                    pdf.write_bytes(b"%PDF-1.4")
+                    slate.write_text("{}", encoding="utf-8")
+                    return {
+                        "pages": 1,
+                        "strokes": 5,
+                        "warnings": [],
+                        "outputs": {"png": [str(png)], "pdf": str(pdf), "slate": str(slate)},
+                    }
+
+            colab = FakeColab()
+            bot = telegram_bot.HandwritingBot(
+                tg=tg,
+                allowed_chat_id="12345",
+                gemini_api_key="fake-key",
+                data_dir=data_dir,
+                state_dir=state_dir,
+                colab_manager=colab,
+            )
+
+            # Unauthorized chat ID must be ignored completely.
+            bot.handle_update({"message": {"chat": {"id": 99999}, "text": "/status"}})
+            self.assertEqual(len(tg.messages), 0)
+
+            # Authorized /status
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/status"}})
+            self.assertIn("nh-oci", tg.messages[-1][1])
+
+            # Document upload -> draft saved & previewed
+            sample_spec = {"title": "Crypto", "layout": "auto", "paper": {"style": "lined", "spacing": 28, "color": "#fef4c3", "lineColor": "#b4a36e"}, "blocks": [{"kind": "text", "text": "Enkripsi menjaga data."}]}
+            with patch.object(telegram_bot, "draft_spec", return_value=sample_spec):
+                bot.handle_update({
+                    "message": {
+                        "chat": {"id": 12345},
+                        "document": {"file_id": "f1", "file_name": "notes.txt", "mime_type": "text/plain"},
+                        "caption": "Ringkas",
+                    }
+                })
+            self.assertIn("Crypto", tg.messages[-1][1])
+            self.assertIsNotNone(tg.messages[-1][2])
+
+            # Plain text revises active draft
+            revised_spec = {**sample_spec, "blocks": [{"kind": "text", "text": "Enkripsi melindungi data."}]}
+            with patch.object(telegram_bot, "revise_spec", return_value=revised_spec) as mock_rev:
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "ganti menjaga jadi melindungi"}})
+            mock_rev.assert_called_once()
+
+            # Render callback delivers PNG + PDF + slate button
+            bot.handle_update({
+                "callback_query": {
+                    "id": "cb1",
+                    "data": "render:yellow",
+                    "message": {"chat": {"id": 12345}},
+                }
+            })
+            self.assertIsNotNone(bot._render_thread)
+            bot._render_thread.join(timeout=5.0)
+            self.assertEqual(len(tg.photos), 1)
+            self.assertEqual(len(tg.documents), 1)
+            slate_cb = tg.documents[0][3]["inline_keyboard"][0][0]["callback_data"]
+            self.assertTrue(slate_cb.startswith("slate:"))
+
+            # Slate button sends .slate-notebook
+            bot.handle_update({
+                "callback_query": {
+                    "id": "cb2",
+                    "data": slate_cb,
+                    "message": {"chat": {"id": 12345}},
+                }
+            })
+            self.assertEqual(len(tg.documents), 2)
+            self.assertTrue(tg.documents[1][1].name.endswith(".slate-notebook"))
+
+            # /stopgpu invokes stop_session
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/stopgpu"}})
+            self.assertEqual(colab.stopped, 1)
+
+    def test_cli_no_local_fallback_and_models_profiles_checkpoint_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            store = Store(data_dir)
+            pid = "22222222-2222-4222-8222-222222222222"
+            store.put("profiles", {"id": pid, "name": "Timothy", "samples": []})
+            ckpt = data_dir / "models" / "profiles" / pid / "personal_stroke_denoiser.pt"
+            ckpt.parent.mkdir(parents=True)
+            ckpt.write_bytes(b"ckpt")
+
+            self.assertTrue(render_handwriting._has_personal_checkpoint(data_dir, pid))
+
+            class DummyBuilder:
+                def __init__(self, *a, **kw):
+                    pass
+
+                def build(self):
+                    raise AssertionError("Should not fall back locally")
+
+            with (
+                patch.object(render_handwriting, "Builder", DummyBuilder),
+                patch.object(render_handwriting, "_REAL_BUILDER", DummyBuilder),
+                patch.object(render_handwriting, "_local_cuda_available", return_value=False),
+                patch.object(render_handwriting, "_render_via_colab", side_effect=RuntimeError("colab failed")),
+            ):
+                rc = render_handwriting.main([
+                    "--data-dir", str(data_dir),
+                    "--title", "T",
+                    "--text", "Hello",
+                    "--backend", "colab",
+                    "--no-local-fallback",
+                    "--out-dir", str(root / "out"),
+                ])
+            self.assertEqual(rc, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

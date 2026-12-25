@@ -1,0 +1,25 @@
+[Unit]
+Description=NaturalHandwriting private Telegram bot (Gemini drafter + warm Colab T4)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/nh-bot/repo
+EnvironmentFile=/etc/oci-homelab/telegram.env
+EnvironmentFile=-/etc/oci-homelab/nh-bot.env
+Environment=PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
+Environment=XDG_DATA_HOME=/opt/nh-bot/keyring
+Environment=XDG_CONFIG_HOME=/opt/nh-bot/config
+Environment=NATURAL_HANDWRITING_DATA=/opt/nh-bot/data
+Environment=NH_STATE_DIR=/opt/nh-bot/state
+Environment=NH_COLAB_SESSION=nh-oci
+Environment=NH_IDLE_STOP_MINUTES=30
+Environment=PATH=/opt/nh-bot/.venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/nh-bot/.venv/bin/python -m bot.telegram_bot
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
