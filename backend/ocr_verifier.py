@@ -1152,13 +1152,23 @@ def render_strokes_for_ocr(rows, pad: int = 18, img_h: int = 48, stroke_w: int =
     return img
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 def _default_hub_dir() -> Path | None:
-    candidates = []
-    env_data = os.environ.get('NATURAL_HANDWRITING_DATA')
+    env_hub = os.environ.get('NH_TORCH_HUB_DIR', '').strip()
+    if env_hub:
+        return Path(env_hub).expanduser().resolve()
+    candidates: list[Path] = []
+    env_data = os.environ.get('NATURAL_HANDWRITING_DATA', '').strip()
     if env_data:
-        candidates.append(Path(env_data) / 'models' / 'torch_hub')
+        candidates.append((Path(env_data).expanduser() / 'models' / 'torch_hub').resolve())
+    candidates.append(_REPO_ROOT / '.local' / 'timothy_run' / 'models' / 'torch_hub')
+    candidates.append(_REPO_ROOT / 'models' / 'torch_hub')
     candidates.append(Path('.local/timothy_run/models/torch_hub'))
-    candidates.append(Path('models/torch_hub'))
+    for path in candidates:
+        if path.exists() and (any(path.glob('checkpoints/parseq*.pt')) or any(path.glob('parseq*.pt'))):
+            return path
     for path in candidates:
         if path.exists():
             return path

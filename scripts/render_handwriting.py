@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import math
 import os
@@ -23,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.generation import Builder, slate_document  # noqa: E402
+from backend.generation import Builder, slate_document, validate_spec_for_render  # noqa: E402
 from backend.schema import DEFAULT_PAPER, PAPER_THEMES, page_spec  # noqa: E402
 from backend.storage import Store  # noqa: E402
 
@@ -462,75 +464,62 @@ def _local_cuda_available() -> bool:
         return False
 
 
-def _render_via_colab(
-    spec: dict[str, Any],
-    profile: dict[str, Any],
-    data_dir: Path,
-    out_dir: Path,
+def _compute_colab_bundle_hash(profile_id: str, data_dir: Path) -> str:
+    h = hashlib.sha256()
+    h.update(profile_id.encode("utf-8"))
+    for py_file in sorted((REPO_ROOT / "backend").rglob("*.py")):
+        if "__pycache__" in py_file.parts:
+            continue
+        h.update(str(py_file.relative_to(REPO_ROOT)).encode("utf-8"))
+        h.update(py_file.read_bytes())
+    cli_file = REPO_ROOT / "scripts" / "render_handwriting.py"
+    h.update(b"scripts/render_handwriting.py")
+    h.update(cli_file.read_bytes())
+    prof_dir = data_dir / "profiles" / profile_id
+    if prof_dir.exists():
+        for item in sorted(prof_dir.rglob("*")):
+            if item.is_file():
+                st = item.stat()
+                h.update(f"p:{item.relative_to(prof_dir)}:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+    ckpt_path = data_dir / "models" / "profiles" / profile_id / "personal_stroke_denoiser.pt"
+    if ckpt_path.is_file():
+        st = ckpt_path.stat()
+        h.update(f"c:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def _build_colab_runner_code(
+    profile_id: str,
     stem: str,
-    formats: list[str],
+    formats_str: str,
     scale: float,
     seed: int,
-    gpu: str,
-    session_name: str | None,
-    show_progress: bool,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    colab_bin = shutil.which("colab")
-    if not colab_bin:
-        raise RuntimeError("colab CLI not found in PATH")
-
-    profile_id = str(profile["id"])
-    managed = session_name is None
-    sess = session_name or f"nh-render-{uuid.uuid4().hex[:6]}"
-    formats_str = ",".join(formats)
-
-    with tempfile.TemporaryDirectory(prefix="nh_colab_") as tmp:
-        tmp_dir = Path(tmp)
-        job_tar = tmp_dir / "nh_job.tar.gz"
-        out_tar = tmp_dir / "nh_out.tar.gz"
-        runner_py = tmp_dir / "run_colab_render.py"
-
-        def _filter_py(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
-            parts = Path(ti.name).parts
-            if "__pycache__" in parts or ti.name.endswith((".pyc", ".pyo")):
-                return None
-            return ti
-
-        with tarfile.open(job_tar, "w:gz") as tf:
-            tf.add(REPO_ROOT / "backend", arcname="backend", filter=_filter_py)
-            if (REPO_ROOT / "third_party").exists():
-                tf.add(REPO_ROOT / "third_party", arcname="third_party", filter=_filter_py)
-            tf.add(REPO_ROOT / "scripts" / "render_handwriting.py", arcname="scripts/render_handwriting.py")
-
-            spec_bytes = json.dumps(spec).encode("utf-8")
-            ti_spec = tarfile.TarInfo("spec.json")
-            ti_spec.size = len(spec_bytes)
-            import io
-            tf.addfile(ti_spec, io.BytesIO(spec_bytes))
-
-            prof_dir = data_dir / "profiles" / profile_id
-            if prof_dir.exists():
-                tf.add(prof_dir, arcname=f"data/profiles/{profile_id}")
-
-            ckpt_path = data_dir / "models" / "profiles" / profile_id / "personal_stroke_denoiser.pt"
-            if ckpt_path.is_file():
-                tf.add(ckpt_path, arcname=f"data/models/profiles/{profile_id}/personal_stroke_denoiser.pt")
-
-        runner_code = f"""import importlib.util, json, os, shutil, subprocess, sys, tarfile
+    bundle_hash: str,
+    fresh_bundle: bool,
+    fast_mode: bool = False,
+) -> str:
+    return f"""import importlib.util, json, os, shutil, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 work = Path('/content/nh_work')
-if work.exists():
-    shutil.rmtree(work)
-work.mkdir(parents=True, exist_ok=True)
-with tarfile.open('/content/nh_job.tar.gz', 'r:gz') as tf:
-    tf.extractall(work)
+if {bool(fresh_bundle)!r}:
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, exist_ok=True)
+    with tarfile.open('/content/nh_job.tar.gz', 'r:gz') as tf:
+        tf.extractall(work)
+    (work / '.bundle_hash').write_text({bundle_hash!r}, encoding='utf-8')
+else:
+    work.mkdir(parents=True, exist_ok=True)
 
 missing = [pkg for mod, pkg in [('timm', 'timm'), ('nltk', 'nltk'), ('pytorch_lightning', 'pytorch-lightning'), ('PIL', 'pillow'), ('numpy', 'numpy')] if importlib.util.find_spec(mod) is None]
 if missing:
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', *missing], check=True)
+    print(f'[colab] Installing missing packages: {{", ".join(missing)}}', flush=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade-strategy', 'only-if-needed', *missing], check=True)
 
 out_dir = work / 'out'
+if out_dir.exists():
+    shutil.rmtree(out_dir)
 out_dir.mkdir(parents=True, exist_ok=True)
 cmd = [
     sys.executable, str(work / 'scripts' / 'render_handwriting.py'),
@@ -543,21 +532,147 @@ cmd = [
     '--name', {stem!r},
     '--scale', {str(scale)!r},
     '--seed', {str(seed)!r},
+    '--progress',
     '--json',
 ]
-if {bool(show_progress)!r}:
-    cmd.append('--progress')
+if {bool(fast_mode)!r}:
+    cmd.append('--fast')
 
 env = os.environ.copy()
 env['NH_COLAB_REMOTE'] = '1'
 env['PYTHONPATH'] = str(work)
-proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True, check=True)
-(out_dir / '_result.json').write_text(proc.stdout, encoding='utf-8')
+env['NH_TORCH_HUB_DIR'] = '/content/.local/timothy_run/models/torch_hub'
+
+t0 = time.monotonic()
+last_beat = [t0]
+done = threading.Event()
+proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+
+def _drain_stderr():
+    assert proc.stderr is not None
+    for line in proc.stderr:
+        print(line, end='', flush=True)
+        last_beat[0] = time.monotonic()
+
+def _heartbeat():
+    while not done.wait(5.0):
+        now = time.monotonic()
+        if now - last_beat[0] >= 30.0:
+            print(f'[colab-heartbeat] rendering ({{int(now - t0)}}s elapsed)...', flush=True)
+            last_beat[0] = now
+
+err_t = threading.Thread(target=_drain_stderr, daemon=True)
+hb_t = threading.Thread(target=_heartbeat, daemon=True)
+err_t.start()
+hb_t.start()
+stdout_text = proc.stdout.read() if proc.stdout is not None else ''
+rc = proc.wait()
+done.set()
+err_t.join(timeout=2.0)
+hb_t.join(timeout=2.0)
+if rc != 0:
+    raise subprocess.CalledProcessError(rc, cmd)
+
+(out_dir / '_result.json').write_text(stdout_text, encoding='utf-8')
 with tarfile.open('/content/nh_out.tar.gz', 'w:gz') as tf:
     for item in out_dir.iterdir():
         tf.add(item, arcname=item.name)
 print('COLAB_RENDER_OK', flush=True)
 """
+
+
+def _render_via_colab(
+    spec: dict[str, Any],
+    profile: dict[str, Any],
+    data_dir: Path,
+    out_dir: Path,
+    stem: str,
+    formats: list[str],
+    scale: float,
+    seed: int,
+    gpu: str,
+    session_name: str | None,
+    show_progress: bool,
+    fast_mode: bool = False,
+    colab_timeout: int = 1800,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    colab_bin = shutil.which("colab")
+    if not colab_bin:
+        raise RuntimeError("colab CLI not found in PATH")
+
+    profile_id = str(profile["id"])
+    managed = session_name is None
+    sess = session_name or f"nh-render-{uuid.uuid4().hex[:6]}"
+    formats_str = ",".join(formats)
+    bundle_hash = _compute_colab_bundle_hash(profile_id, data_dir)
+
+    with tempfile.TemporaryDirectory(prefix="nh_colab_") as tmp:
+        tmp_dir = Path(tmp)
+        job_tar = tmp_dir / "nh_job.tar.gz"
+        spec_file = tmp_dir / "spec.json"
+        out_tar = tmp_dir / "nh_out.tar.gz"
+        probe_py = tmp_dir / "probe_warm.py"
+        runner_py = tmp_dir / "run_colab_render.py"
+
+        spec_bytes = json.dumps(spec).encode("utf-8")
+        spec_file.write_bytes(spec_bytes)
+
+        fresh_bundle = True
+        if not managed:
+            probe_py.write_text(
+                f"from pathlib import Path\n"
+                f"h = Path('/content/nh_work/.bundle_hash')\n"
+                f"p = Path('/content/nh_work/data/profiles/{profile_id}')\n"
+                f"ok = h.is_file() and h.read_text(encoding='utf-8').strip() == {bundle_hash!r} and p.exists()\n"
+                f"print('WARM_SESSION_READY' if ok else 'WARM_SESSION_COLD', flush=True)\n",
+                encoding="utf-8",
+            )
+            probe = subprocess.run(
+                [colab_bin, "exec", "--timeout", "60", "-s", sess, "-f", str(probe_py)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if probe.returncode == 0 and "WARM_SESSION_READY" in (probe.stdout or ""):
+                fresh_bundle = False
+                if show_progress:
+                    print(f"[colab] Reusing warm session {sess} (spec-only upload).", file=sys.stderr, flush=True)
+
+        if fresh_bundle:
+            def _filter_py(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
+                parts = Path(ti.name).parts
+                if "__pycache__" in parts or ti.name.endswith((".pyc", ".pyo")):
+                    return None
+                return ti
+
+            with tarfile.open(job_tar, "w:gz") as tf:
+                tf.add(REPO_ROOT / "backend", arcname="backend", filter=_filter_py)
+                if (REPO_ROOT / "third_party").exists():
+                    tf.add(REPO_ROOT / "third_party", arcname="third_party", filter=_filter_py)
+                tf.add(REPO_ROOT / "scripts" / "render_handwriting.py", arcname="scripts/render_handwriting.py")
+
+                ti_spec = tarfile.TarInfo("spec.json")
+                ti_spec.size = len(spec_bytes)
+                tf.addfile(ti_spec, io.BytesIO(spec_bytes))
+
+                prof_dir = data_dir / "profiles" / profile_id
+                if prof_dir.exists():
+                    tf.add(prof_dir, arcname=f"data/profiles/{profile_id}")
+
+                ckpt_path = data_dir / "models" / "profiles" / profile_id / "personal_stroke_denoiser.pt"
+                if ckpt_path.is_file():
+                    tf.add(ckpt_path, arcname=f"data/models/profiles/{profile_id}/personal_stroke_denoiser.pt")
+
+        runner_code = _build_colab_runner_code(
+            profile_id=profile_id,
+            stem=stem,
+            formats_str=formats_str,
+            scale=scale,
+            seed=seed,
+            bundle_hash=bundle_hash,
+            fresh_bundle=fresh_bundle,
+            fast_mode=fast_mode,
+        )
         runner_py.write_text(runner_code, encoding="utf-8")
 
         if managed:
@@ -569,14 +684,19 @@ print('COLAB_RENDER_OK', flush=True)
             subprocess.run(new_cmd, check=True)
 
         try:
+            if fresh_bundle:
+                if show_progress:
+                    print(f"[colab] Uploading job bundle ({job_tar.stat().st_size // 1024} KB)...", file=sys.stderr, flush=True)
+                subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], check=True)
+            else:
+                if show_progress:
+                    print(f"[colab] Uploading spec.json ({len(spec_bytes)} bytes)...", file=sys.stderr, flush=True)
+                subprocess.run([colab_bin, "upload", "-s", sess, str(spec_file), "/content/nh_work/spec.json"], check=True)
             if show_progress:
-                print(f"[colab] Uploading job bundle ({job_tar.stat().st_size // 1024} KB)...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], check=True)
+                print(f"[colab] Running remote render on {sess} (timeout={colab_timeout}s)...", file=sys.stderr, flush=True)
+            subprocess.run([colab_bin, "exec", "--timeout", str(colab_timeout), "-s", sess, "-f", str(runner_py)], check=True)
             if show_progress:
-                print(f"[colab] Running remote render on {sess}...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "exec", "--timeout", "600", "-s", sess, "-f", str(runner_py)], check=True)
-            if show_progress:
-                print(f"[colab] Downloading rendered outputs...", file=sys.stderr, flush=True)
+                print("[colab] Downloading rendered outputs...", file=sys.stderr, flush=True)
             subprocess.run([colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)], check=True)
         finally:
             if managed:
@@ -622,6 +742,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", choices=["colab", "local"], default="colab", help="Execution backend: colab GPU by default (falls back to local), or local")
     parser.add_argument("--colab-gpu", default="T4", help="Colab GPU type when using --backend colab (default: T4; use none for CPU)")
     parser.add_argument("--colab-session", default=None, help="Optional existing Colab session name to reuse")
+    parser.add_argument("--colab-timeout", type=int, default=1800, help="Colab exec timeout in seconds (default: 1800)")
+    parser.add_argument("--fast", action="store_true", help="Enable faster prose verification caps and accept passing prose in Round 1")
+    parser.add_argument("--validate-only", action="store_true", help="Validate spec charset and inline math without rendering")
     parser.add_argument("--progress", action="store_true", help="Print block progress to stderr")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON result")
     args = parser.parse_args(argv)
@@ -641,6 +764,25 @@ def main(argv: list[str] | None = None) -> int:
 
     spec = _spec_from_args(args)
     profile = select_profile(store, data_dir, args.profile)
+
+    if args.validate_only or Builder is _REAL_BUILDER:
+        val_errors = validate_spec_for_render(spec, store=store, profile=profile)
+        if val_errors:
+            if args.json:
+                print(json.dumps({"valid": False, "errors": val_errors}, indent=2))
+            else:
+                print("VALIDATION FAILED:", file=sys.stderr)
+                for err in val_errors:
+                    print(f" - {err}", file=sys.stderr)
+            return 1 if args.validate_only else 2
+        if args.validate_only:
+            n_blocks = len(spec.get("blocks") or [])
+            if args.json:
+                print(json.dumps({"valid": True, "blocks": n_blocks, "errors": []}, indent=2))
+            else:
+                print(f"VALIDATION OK: {n_blocks} blocks, 0 unsupported tokens.")
+            return 0
+
     formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
     invalid_fmt = [f for f in formats if f not in ("png", "pdf", "slate")]
     if invalid_fmt:
@@ -674,6 +816,8 @@ def main(argv: list[str] | None = None) -> int:
                 gpu=args.colab_gpu,
                 session_name=args.colab_session,
                 show_progress=args.progress,
+                fast_mode=args.fast,
+                colab_timeout=args.colab_timeout,
             )
             pages_count = int(meta.get("pages", 0))
             total_strokes = int(meta.get("strokes", 0))
@@ -695,6 +839,8 @@ def main(argv: list[str] | None = None) -> int:
         builder_kwargs: dict[str, Any] = {"seed": args.seed}
         if args.progress:
             builder_kwargs["progress"] = _on_progress
+        if args.fast:
+            builder_kwargs["fast_mode"] = True
         pages, _mapping, warnings = Builder(store, profile, spec, **builder_kwargs).build()
         pages_count = len(pages)
         total_strokes = sum(len(p.get("strokes") or []) for p in pages)

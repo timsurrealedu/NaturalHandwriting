@@ -101,13 +101,44 @@ Write a JSON `PageSpec` file (or pipe via `--stdin`) supporting all 7 block kind
 - **Keep diagrams tight:** Start diagram coordinates near `(0, 0)` (e.g. `260x140`) instead of `600x500` so they pair naturally beside calculations or notes.
 - **Pair related blocks:** Give a compact diagram/plot/table and its adjacent calculation steps the same `layout.group` to keep them side-by-side. Lead-in captions (`Example 1:`, `Given:`, etc.) stay with their following figure/math block.
 
-Run with `--spec` (pass `--backend local` to force local CPU/CUDA execution instead of Colab T4):
+Run with `--spec` (use `--validate-only` for a 1-second pre-flight check, `--fast` for faster prose verification caps, `--colab-timeout` to adjust the 1800s default, or `--backend local` to force local CPU/CUDA execution instead of Colab T4):
 
 ```bash
 /home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting/.venv/bin/python \
   /home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting/scripts/render_handwriting.py \
-  --spec ./spec.json --backend colab --colab-gpu T4 --formats png,pdf,slate --out-dir ./out --json
+  --spec ./spec.json --validate-only --json
+
+/home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting/.venv/bin/python \
+  /home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting/scripts/render_handwriting.py \
+  --spec ./spec.json --backend colab --colab-gpu T4 --colab-session nh-batch --fast --formats png,pdf,slate --out-dir ./out --json
 ```
+
+## Writing Voice & Length (`timmy-voice`)
+
+Whenever drafting assignments, answer sheets, essays, reflections, or written notes in Indonesian or English (unless the user provides verbatim text to transcribe), automatically load and follow `timmy-voice` via SkillGate before generating the `PageSpec`:
+- **Zero em-dashes** and no AI-tell phrasing or inflated transitions.
+- **Concise handwritten-answer length:** keep sentences crisp and student-paced (~120-160 words/sheet for Indonesian specs) so the result reads like a real handwritten sheet and renders fast.
+
+## Fast & Safe Multi-Document Workflow
+
+1. **Pre-flight validate BEFORE rendering (mandatory):**
+   Run `--validate-only` (1-second dry check using `validate_spec_for_render`, `split_word_punct_pieces`, `CHARS`, and `measure_latex` on every block/table/tree/diagram/plot label) before invoking Colab or local render.
+   - **Never put multi-char non-`CHARS` operators in plain text/pseudocode:** avoid `==`, `<=`, `>=`, `!=`, `->` outside `$...$` (use `=`, `to`, or wrap in `$...$` inline math; the engine now auto-splits these too, but explicit `$...$` keeps math layout crisp).
+   - **Never use underscores `_` in prose/pseudocode/table identifiers:** `_` is index 0 (pad token) in `CHARS`. Use camelCase (`maxP`, `minP`, `currMax`, `globalMax`) instead of `curr_max`.
+   - **Avoid trailing period immediately after inline math** (`ke-$i$.`, `$O(1)$.`) if clean dots matter; end on a word or add a word after the math token.
+   - **Keep pseudocode blocks intact across page breaks:** set `"layout": {"breakBefore": true}` on a pseudocode block (or group its title with the body) when near the bottom of a page to prevent orphan headers.
+
+2. **Always reuse ONE warm Colab T4 session for multi-session batches:**
+   - Provision once: `colab new -s nh-batch --gpu T4`
+   - Pass `--colab-session nh-batch`: the wrapper probes `/content/nh_work/.bundle_hash`, reuses the warmed environment and `/content/.local/timothy_run/models/torch_hub` PARSeq cache, installs only missing packages with `--upgrade-strategy only-if-needed`, and uploads only `spec.json` (~3 KB) instead of re-uploading the 37 MB bundle.
+   - Stderr is streamed via `Popen` with `flush=True` plus a 30s heartbeat so iopub stays alive and avoids the old 600s silence timeout (default `--colab-timeout` is now `1800`). If websocket drops mid-render, check `/content/nh_work/out` and `pgrep render_handwriting` before re-running (the remote kernel usually finishes cleanly).
+
+3. **If falling back to `--backend local`:**
+   - `ocr_verifier.py` resolves PARSeq relative to `REPO_ROOT` (honoring `NH_TORCH_HUB_DIR` and `NATURAL_HANDWRITING_DATA`) so it finds the cached 91 MB `parseq-bb5792a6.pt` from any directory.
+   - Never run full multi-paragraph docs on CPU locally unless Colab is unavailable (~5+ min/paragraph on CPU vs T4 GPU).
+
+4. **Keep Indonesian specs concise (~120-160 words/sheet):**
+   PARSeq is English-prior, so long Indonesian words trigger extra verification rounds. Crisp, human notes render faster (especially with `--fast`) and look more like real handwritten sheets.
 
 ## Visual QA & Compatibility Rules
 

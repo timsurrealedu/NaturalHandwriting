@@ -3,6 +3,7 @@ import hashlib
 from collections import deque
 import copy
 import math
+import os
 import random
 import re
 import statistics
@@ -124,10 +125,177 @@ def _select_bar_host(m, clusters, positions, core_h):
     return best_cl, 'fallback', None
 
 
+_TWO_CHAR_OPS = {
+    '==': ('=', '='),
+    '<=': ('≤',),
+    '>=': ('≥',),
+    '!=': ('≠',),
+    '->': ('→',),
+    '<-': ('←',),
+}
+
+
+def split_word_punct_pieces(word, has_sym):
+    """Peel outer punctuation and split 2-char operators, internal delimiters, and non-CHARS symbols."""
+    lead_set = '"\'(['
+    trail_set = ',.!?:;"\')]'
+    lead = []
+    s = word
+    while len(s) > 1 and s[0] in lead_set and has_sym(s[0]):
+        lead.append(s[0])
+        s = s[1:]
+    trail = []
+    while len(s) > 1 and s[-1] in trail_set and has_sym(s[-1]):
+        trail.append(s[-1])
+        s = s[:-1]
+    trail.reverse()
+    if not s:
+        return [], [word], []
+
+    delim_set = '-()[]:;/+=<>'
+    has_two_char = any(op in s for op in _TWO_CHAR_OPS)
+    has_non_chars_sym = any(ch not in CHARS and has_sym(ch) for ch in s)
+    needs_split = (
+        has_two_char
+        or has_non_chars_sym
+        or ("'" in s and has_sym("'") and re.search(r"[A-Za-z0-9]'[A-Za-z0-9]", s))
+        or (',' in s and has_sym(',') and re.search(r'\S,\S', s))
+        or any(ch in s[1:-1] and has_sym(ch) for ch in delim_set)
+    )
+    if not needs_split:
+        return lead, [s], trail
+
+    pieces = []
+    cur = ''
+    ci = 0
+    n = len(s)
+    while ci < n:
+        if ci + 1 < n:
+            pair = s[ci:ci + 2]
+            mapped = _TWO_CHAR_OPS.get(pair)
+            if mapped and all(has_sym(m) for m in mapped):
+                if cur:
+                    pieces.append(cur)
+                    cur = ''
+                pieces.extend(mapped)
+                ci += 2
+                continue
+        ch = s[ci]
+        is_mid = (0 < ci < n - 1)
+        is_int_apos = (is_mid and ch == "'" and has_sym("'") and s[ci - 1].isalnum() and s[ci + 1].isalnum())
+        is_int_comma = (is_mid and ch == ',' and has_sym(',') and not s[ci - 1].isspace() and not s[ci + 1].isspace())
+        is_int_delim = (is_mid and ch in delim_set and has_sym(ch) and not s[ci - 1].isspace() and not s[ci + 1].isspace())
+        is_ext_sym = (ch not in CHARS and has_sym(ch))
+        if is_int_apos or is_int_comma or is_int_delim or is_ext_sym:
+            if cur:
+                pieces.append(cur)
+                cur = ''
+            pieces.append(ch)
+        else:
+            cur += ch
+        ci += 1
+    if cur:
+        pieces.append(cur)
+    return lead, pieces, trail
+
+
+def _collect_spec_texts(spec):
+    """Yield (block_index_1based, field_label, text) for every non-math text field in a PageSpec."""
+    for idx, blk in enumerate(spec.get('blocks') or [], 1):
+        kind = blk.get('kind')
+        if kind in ('text', 'heading'):
+            yield idx, kind, blk.get('text', '')
+        elif kind == 'table':
+            for ci, cell in enumerate(blk.get('headers') or []):
+                if cell:
+                    yield idx, f'table.headers[{ci}]', str(cell)
+            for ri, row in enumerate(blk.get('rows') or []):
+                for ci, cell in enumerate(row or []):
+                    if cell:
+                        yield idx, f'table.rows[{ri}][{ci}]', str(cell)
+            for ci, cell in enumerate(blk.get('footer') or []):
+                if cell:
+                    yield idx, f'table.footer[{ci}]', str(cell)
+        elif kind == 'tree':
+            def _walk_tree(node, path):
+                if node.get('label'):
+                    yield idx, path, str(node['label'])
+                for ci, ch in enumerate(node.get('children') or []):
+                    yield from _walk_tree(ch, f'{path}.children[{ci}]')
+            if blk.get('root'):
+                yield from _walk_tree(blk['root'], 'tree.root')
+        elif kind == 'diagram':
+            for ei, el in enumerate(blk.get('elements') or []):
+                if el.get('label'):
+                    yield idx, f'diagram.elements[{ei}].label', str(el['label'])
+        elif kind == 'plot':
+            for fk in ('xLabel', 'yLabel'):
+                if blk.get(fk):
+                    yield idx, f'plot.{fk}', str(blk[fk])
+            for lk in ('points', 'vlines', 'hlines', 'expressions'):
+                for li, entry in enumerate(blk.get(lk) or []):
+                    if isinstance(entry, dict) and entry.get('label'):
+                        yield idx, f'plot.{lk}[{li}].label', str(entry['label'])
+
+
+def validate_spec_for_render(spec, store=None, profile=None):
+    """Fast (<1s, no torch) pre-flight check for unsupported chars, '_' pad tokens, and broken inline LaTeX."""
+    from .math_layout import measure_latex
+
+    rng = random.Random(0)
+    def has_sym(ch):
+        if ch == '.':
+            return True
+        if store is not None and profile is not None and profile.get('references'):
+            try:
+                if marks.personal_paths(store, profile, ch, rng) is not None:
+                    return True
+            except Exception:
+                pass
+        return ch not in CHARS and marks.symbol_paths(ch) is not None
+
+    errors = []
+    for idx, label, txt in _collect_spec_texts(spec):
+        if not txt:
+            continue
+        parts = re.split(r'(\$[^$\n]+?\$)', txt)
+        for part in parts:
+            if not part:
+                continue
+            if len(part) >= 3 and part.startswith('$') and part.endswith('$'):
+                try:
+                    measure_latex(part[1:-1])
+                except Exception as exc:
+                    errors.append(f'Block {idx} ({label}): inline math {part!r} failed: {exc}')
+                continue
+            cleaned = part.replace('\u0304', '')
+            for word in cleaned.split():
+                _, pieces, _ = split_word_punct_pieces(word, has_sym)
+                for piece in pieces:
+                    if '_' in piece:
+                        errors.append(
+                            f"Block {idx} ({label}): token {word!r} contains '_' (pad token in handwriting checkpoint); "
+                            f"use camelCase or wrap in $...$"
+                        )
+                    if len(piece) == 1 and (piece in CHARS or has_sym(piece)):
+                        continue
+                    bad = [c for c in piece if c not in CHARS]
+                    if bad:
+                        errors.append(
+                            f"Block {idx} ({label}): token {word!r} has unsupported symbol(s) {bad!r} in piece {piece!r}"
+                        )
+                    if len(piece) > 110:
+                        errors.append(
+                            f"Block {idx} ({label}): token {piece[:24]!r}... exceeds 110-char handwriting run limit"
+                        )
+    return errors
+
+
 class Builder:
-    def __init__(self,store,profile,spec,seed,cancel=None,progress=None,block_seeds=None):
+    def __init__(self,store,profile,spec,seed,cancel=None,progress=None,block_seeds=None,fast_mode=None):
         self.store,self.profile,self.spec,self.seed = store,profile,spec,seed
         self.cancel,self.progress = cancel or (lambda:False),progress or (lambda *args:None)
+        self.fast_mode=(os.environ.get('NH_FAST_MODE')=='1') if fast_mode is None else bool(fast_mode)
         self.pages,self.mapping,self.warnings=[],[],[]
         self.clock=0
         self.pen,self.personal_pen,self.styles=None,None,None
@@ -137,6 +305,9 @@ class Builder:
         self.block_seeds=block_seeds or {}
         self.anchor_style_idx=self.seed%1024
         self._prefetched_words={}
+        self._token_var_cache={}
+        self._token_var_idx={}
+        self._doc_prefetched=False
         self.new_page()
 
     def new_page(self):
@@ -172,8 +343,8 @@ class Builder:
         self.page['strokes'].append(stroke)
         self.clock=stroke['points'][-1]['t']+self.rng.uniform(65,140)
 
-    _INTERNAL_PUNCT = frozenset("',-()[]:;/+=")
-    _PUNCT_TABLE_CHARS = frozenset(',.!?:;"\'()[]-/+=')
+    _INTERNAL_PUNCT = frozenset("',-()[]:;/+=<>≤≥≠→←")
+    _PUNCT_TABLE_CHARS = frozenset(',.!?:;"\'()[]-/+=<>≤≥≠→←')
 
     def _period_dot_paths(self):
         return [marks.sketchy_ellipse(0.5, 0.5, 0.34, 0.34, self.rng, overshoot=0.12, count=10)]
@@ -199,51 +370,9 @@ class Builder:
             return s, min(0.45, self.style.get('variation', 0.65) * 0.72)
         return None, None
 
-    def _split_word_punct_pieces(self, word):
-        """Peel outer punctuation and split internal delimiters/apostrophes when symbol paths exist."""
-        lead_set = '"\'(['
-        trail_set = ',.!?:;"\')]'
-        has_sym = self._has_prose_sym
-        lead = []
-        s = word
-        while len(s) > 1 and s[0] in lead_set and has_sym(s[0]):
-            lead.append(s[0])
-            s = s[1:]
-        trail = []
-        while len(s) > 1 and s[-1] in trail_set and has_sym(s[-1]):
-            trail.append(s[-1])
-            s = s[:-1]
-        trail.reverse()
-        if not s:
-            return [], [word], []
-        # Split internal contractions (don't), commas (3,14, x,y), and delimiters (MAX-PRODUCT-SUBARRAY(A, i-1, dp[i-1]).
-        # Leading '-' at index 0 is never split, preserving negative numbers like -9,04.
-        delim_set = '-()[]:;/+='
-        pieces = []
-        needs_split = (
-            ("'" in s and has_sym("'") and re.search(r"[A-Za-z0-9]'[A-Za-z0-9]", s))
-            or (',' in s and has_sym(',') and re.search(r'\S,\S', s))
-            or any(ch in s[1:-1] and has_sym(ch) for ch in delim_set)
-        )
-        if needs_split:
-            cur = ''
-            for ci, ch in enumerate(s):
-                is_mid = (0 < ci < len(s) - 1)
-                is_int_apos = (is_mid and ch == "'" and has_sym("'") and s[ci - 1].isalnum() and s[ci + 1].isalnum())
-                is_int_comma = (is_mid and ch == ',' and has_sym(',') and not s[ci - 1].isspace() and not s[ci + 1].isspace())
-                is_int_delim = (is_mid and ch in delim_set and has_sym(ch) and not s[ci - 1].isspace() and not s[ci + 1].isspace())
-                if is_int_apos or is_int_comma or is_int_delim:
-                    if cur:
-                        pieces.append(cur)
-                        cur = ''
-                    pieces.append(ch)
-                else:
-                    cur += ch
-            if cur:
-                pieces.append(cur)
-        else:
-            pieces = [s]
-        return lead, pieces, trail
+    def _split_word_punct_pieces(self,word):
+        """Peel outer punctuation and split 2-char operators, internal delimiters, and non-CHARS symbols."""
+        return split_word_punct_pieces(word, self._has_prose_sym)
 
     @staticmethod
     def _punct_metrics(ch, size):
@@ -265,6 +394,13 @@ class Builder:
             '/': (0.30, 0.72, -0.68, 0.05, 0.05),
             '+': (0.42, 0.42, -0.48, 0.08, 0.08),
             '=': (0.44, 0.30, -0.42, 0.08, 0.08),
+            '<': (0.38, 0.44, -0.48, 0.08, 0.08),
+            '>': (0.38, 0.44, -0.48, 0.08, 0.08),
+            '≤': (0.42, 0.48, -0.50, 0.08, 0.08),
+            '≥': (0.42, 0.48, -0.50, 0.08, 0.08),
+            '≠': (0.44, 0.44, -0.48, 0.08, 0.08),
+            '→': (0.56, 0.34, -0.44, 0.08, 0.08),
+            '←': (0.56, 0.34, -0.44, 0.08, 0.08),
         }
         wf, hf, dyf, gb, ga = table.get(ch, (0.24, 0.30, -0.25, 0.05, 0.05))
         return size * wf, size * hf, size * dyf, size * gb, size * ga
@@ -318,10 +454,77 @@ class Builder:
             body_hs = hs
         return float(statistics.median(body_hs)) if body_hs else 0.0
 
-    def _prefetch_luhman_words(self,texts):
+    def _ensure_personal_pen(self):
         models_dir=self.store.root/'models'
         if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
-            self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
+            self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']),fast_mode=self.fast_mode)
+            if hasattr(self.personal_pen,'pin_to_device'):
+                self.personal_pen.pin_to_device()
+
+    def _queue_luhman_piece(self,piece,pairs,queued_counts,occ_key):
+        is_sym_piece=(len(piece)==1 and piece in self._INTERNAL_PUNCT and self._has_prose_sym(piece))
+        if is_sym_piece or not (1<=len(piece)<=110 and all(c in CHARS for c in piece)):
+            return
+        is_short_tok=(1<=len(piece)<=3 and piece.isalnum())
+        if is_short_tok and queued_counts.get(piece,0)>=3:
+            return
+        queued_counts[piece]=queued_counts.get(piece,0)+1
+        h=hashlib.sha256(f'{self.seed}:{occ_key}:{len(pairs)}:{piece}'.encode()).digest()
+        pairs.append((piece,int.from_bytes(h[:4],'big')))
+
+    def _prefetch_document_words(self):
+        if self._doc_prefetched:
+            return
+        self._ensure_personal_pen()
+        if self.personal_pen is None or not getattr(self.personal_pen,'is_luhman',False) or not hasattr(self.personal_pen,'write_words_batch'):
+            return
+        from .math_layout import measure_latex
+        pairs=[]
+        queued_counts={}
+        for idx,_,txt in _collect_spec_texts(self.spec):
+            if not txt:
+                continue
+            parts=re.split(r'(\$[^$\n]+?\$)',txt)
+            for p_i,part in enumerate(parts):
+                if not part:
+                    continue
+                if len(part)>=3 and part.startswith('$') and part.endswith('$'):
+                    try:
+                        measured=measure_latex(part[1:-1])
+                    except Exception:
+                        continue
+                    for t_i,tok in enumerate(measured.get('tokens') or []):
+                        if tok.get('rule'):
+                            continue
+                        val=(tok.get('text') or '').strip()
+                        if val and all(c in CHARS and not c.isspace() for c in val):
+                            self._queue_luhman_piece(val,pairs,queued_counts,f'doc:{idx}:im{p_i}:{t_i}')
+                    continue
+                cleaned=part.replace('\u0304','')
+                for word in cleaned.split():
+                    _,pieces,_=self._split_word_punct_pieces(word)
+                    for pc_i,piece in enumerate(pieces):
+                        self._queue_luhman_piece(piece,pairs,queued_counts,f'doc:{idx}:tx{p_i}:{pc_i}')
+        for idx,blk in enumerate(self.spec.get('blocks') or [],1):
+            if blk.get('kind')!='math':
+                continue
+            for t_i,tok in enumerate(blk.get('tokens') or []):
+                if tok.get('rule'):
+                    continue
+                val=(tok.get('text') or '').strip()
+                if val and all(c in CHARS and not c.isspace() for c in val):
+                    self._queue_luhman_piece(val,pairs,queued_counts,f'doc:{idx}:m:{t_i}')
+        self._doc_prefetched=True
+        if len(pairs)<2:
+            return
+        rows_list=self.personal_pen.write_words_batch(pairs,cancel=self.cancel,style_index=self.anchor_style_idx)
+        for (word,_),rows in zip(pairs,rows_list):
+            self._prefetched_words.setdefault(word,deque()).append(rows)
+
+    def _prefetch_luhman_words(self,texts):
+        if self._doc_prefetched:
+            return
+        self._ensure_personal_pen()
         if self.personal_pen is None or not getattr(self.personal_pen,'is_luhman',False) or not hasattr(self.personal_pen,'write_words_batch'):
             return
         pairs=[]
@@ -344,15 +547,32 @@ class Builder:
             self._prefetched_words.setdefault(word,deque()).append(rows)
 
     def _run_pen(self,content,seed,progress_cb):
+        is_short_tok=(1<=len(content)<=3 and content.isalnum())
+        if is_short_tok:
+            cached=self._token_var_cache.get(content)
+            if cached and len(cached)>=3:
+                c_idx=self._token_var_idx.get(content,0)%len(cached)
+                self._token_var_idx[content]=c_idx+1
+                return cached[c_idx]
         if content in self._prefetched_words and self._prefetched_words[content]:
-            return self._prefetched_words[content].popleft()
-        models_dir=self.store.root/'models'
-        if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
-            self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
+            rows=self._prefetched_words[content].popleft()
+            if is_short_tok and self.personal_pen is not None:
+                bucket=self._token_var_cache.setdefault(content,[])
+                if len(bucket)<3:
+                    bucket.append(rows)
+            return rows
+        self._ensure_personal_pen()
         if self.personal_pen is not None:
             if getattr(self.personal_pen,'is_luhman',False):
-                return self.personal_pen.write(content,seed,self.cancel,progress_cb,style_index=self.anchor_style_idx)
-            return self.personal_pen.write(content,seed,self.cancel,progress_cb)
+                rows=self.personal_pen.write(content,seed,self.cancel,progress_cb,style_index=self.anchor_style_idx)
+            else:
+                rows=self.personal_pen.write(content,seed,self.cancel,progress_cb)
+            if is_short_tok:
+                bucket=self._token_var_cache.setdefault(content,[])
+                if len(bucket)<3:
+                    bucket.append(rows)
+            return rows
+        models_dir=self.store.root/'models'
         if self.pen is None:
             self.pen=NeuralPen(models_dir)
             self.styles=self.pen.styles(image_lines(self.store,self.profile))
@@ -1738,9 +1958,7 @@ class Builder:
         if not unsupported:
             allow_tilt=self.spec['paper']['style']!='lined'
             variation=self.style.get('variation',.65)
-            models_dir=self.store.root/'models'
-            if self.personal_pen is None and has_personal_checkpoint(models_dir,self.profile['id']):
-                self.personal_pen=PersonalStrokePen(personal_checkpoint_path(models_dir,self.profile['id']))
+            self._ensure_personal_pen()
             # Word-by-word synthesis for personal Luhman pen gives consistent x-height, peeled punctuation & even spacing
             if self.personal_pen is not None and getattr(self.personal_pen,'is_luhman',False):
                 words=[w for w in content.split(' ') if w]
@@ -2607,83 +2825,88 @@ class Builder:
     def build(self,forced_slot=None):
         blocks=self.spec['blocks']
         self.mapping=[None]*len(blocks)
-        if forced_slot is not None:
-            entry=self._render_block(0,blocks[0],forced_slot)
-            entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
-            self.progress(0,'Completed block 1',1)
-            return self.pages,self.mapping,self.warnings
-        mode=self.spec.get('layout','auto')
-        is_lined=self.spec['paper']['style']=='lined'
-        rule=self.spec['paper']['spacing']
-        body_step=self._body_line_step()
-        has_numbered_headings=any(b['kind']=='heading' and extract_item_number(b.get('text','')) is not None for b in blocks)
-        active_num=None
-        prev_band_kind=None
-        prev_band_page=0
-        prev_band_y=self.y
-        profiles=[analyze_block(i,b,self.spec['paper'],self.style,self.layout_style) for i,b in enumerate(blocks)]
-        bands=plan_bands(self.spec,self.style,self.layout_style)
-        for b_idx,band in enumerate(bands):
-            self.check()
-            first_b=blocks[band.columns[0].block_indices[0]]
-            band_num=block_item_number(first_b,has_numbered_headings)
-            if b_idx>0 and self.y>74.0:
-                if band_num is not None and active_num is not None and band_num!=active_num:
-                    extra_bl=1 if mode=='compact' else 2
-                elif (band_num is not None and active_num is None) or (first_b['kind']=='heading' and prev_band_kind is not None):
-                    extra_bl=1
-                else:
-                    extra_bl=0
-                if extra_bl>0:
-                    if is_lined:
-                        snapped_y=74+math.ceil(max(0,self.y-74)/rule)*rule
-                        target_y=snapped_y+extra_bl*rule
-                        max_y=prev_band_y+min(3,extra_bl+1)*rule if prev_band_page==len(self.pages)-1 else target_y
-                        self.y=min(target_y,max(snapped_y,max_y))
-                    else:
-                        target_y=self.y+extra_bl*body_step
-                        max_y=prev_band_y+min(3,extra_bl+1)*body_step if prev_band_page==len(self.pages)-1 else target_y
-                        self.y=min(target_y,max(self.y,max_y))
-                elif not is_lined:
-                    padded_prev=prev_band_kind in ('math','plot','table','diagram')
-                    self.y+=2.0 if padded_prev else (4.0 if mode=='compact' else 6.0)
-            if band.keep_with_next and self.y+band.est_h+60.0>1071.0 and self.y>74.0:
-                self.new_page()
-            elif len(band.columns)>1 and self.y+band.est_h>1071.0 and self.y>74.0:
-                self.new_page()
-            row_start_page=len(self.pages)-1
-            row_start_y=self.y
-            col_end_states=[]
-            for col in band.columns:
-                self.page=self.pages[row_start_page]
-                self.y=row_start_y
-                for bi_pos,idx in enumerate(col.block_indices):
-                    blk=blocks[idx]
-                    blk_num=block_item_number(blk,has_numbered_headings)
-                    if blk_num is not None:
-                        active_num=blk_num
-                    self._active_item_num=active_num
-                    if bi_pos>0 and not is_lined:
-                        prev_kind=blocks[col.block_indices[bi_pos-1]]['kind']
-                        self.y+=2.0 if prev_kind in ('math','plot','table','diagram') else (4.0 if mode=='compact' else 6.0)
-                    slot=slot_for_profile(profiles[idx],col,mode)
-                    entry=self._render_block(idx,blk,slot)
-                    entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
-                    self.progress(idx,f'Completed block {idx+1}',1)
-                col_end_states.append((len(self.pages)-1,self.y))
-            max_page=max(p for p,_ in col_end_states)
-            self.page=self.pages[max_page]
-            self.y=max(y for p,y in col_end_states if p==max_page)
-            prev_band_page=max_page
+        try:
+            if forced_slot is not None:
+                entry=self._render_block(0,blocks[0],forced_slot)
+                entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
+                self.progress(0,'Completed block 1',1)
+                return self.pages,self.mapping,self.warnings
+            self._prefetch_document_words()
+            mode=self.spec.get('layout','auto')
+            is_lined=self.spec['paper']['style']=='lined'
+            rule=self.spec['paper']['spacing']
+            body_step=self._body_line_step()
+            has_numbered_headings=any(b['kind']=='heading' and extract_item_number(b.get('text','')) is not None for b in blocks)
+            active_num=None
+            prev_band_kind=None
+            prev_band_page=0
             prev_band_y=self.y
-            prev_band_kind=blocks[band.columns[-1].block_indices[-1]]['kind']
-            if getattr(band,'divider',False) and len(band.columns)==2 and all(p==row_start_page for p,_ in col_end_states):
-                div_x=0.5*((band.columns[0].x+band.columns[0].width)+band.columns[1].x)
-                div_y1=max(row_start_y+4.0,self.y-4.0)
-                if div_y1>row_start_y+18.0:
+            profiles=[analyze_block(i,b,self.spec['paper'],self.style,self.layout_style) for i,b in enumerate(blocks)]
+            bands=plan_bands(self.spec,self.style,self.layout_style)
+            for b_idx,band in enumerate(bands):
+                self.check()
+                first_b=blocks[band.columns[0].block_indices[0]]
+                band_num=block_item_number(first_b,has_numbered_headings)
+                if b_idx>0 and self.y>74.0:
+                    if band_num is not None and active_num is not None and band_num!=active_num:
+                        extra_bl=1 if mode=='compact' else 2
+                    elif (band_num is not None and active_num is None) or (first_b['kind']=='heading' and prev_band_kind is not None):
+                        extra_bl=1
+                    else:
+                        extra_bl=0
+                    if extra_bl>0:
+                        if is_lined:
+                            snapped_y=74+math.ceil(max(0,self.y-74)/rule)*rule
+                            target_y=snapped_y+extra_bl*rule
+                            max_y=prev_band_y+min(3,extra_bl+1)*rule if prev_band_page==len(self.pages)-1 else target_y
+                            self.y=min(target_y,max(snapped_y,max_y))
+                        else:
+                            target_y=self.y+extra_bl*body_step
+                            max_y=prev_band_y+min(3,extra_bl+1)*body_step if prev_band_page==len(self.pages)-1 else target_y
+                            self.y=min(target_y,max(self.y,max_y))
+                    elif not is_lined:
+                        padded_prev=prev_band_kind in ('math','plot','table','diagram')
+                        self.y+=2.0 if padded_prev else (4.0 if mode=='compact' else 6.0)
+                if band.keep_with_next and self.y+band.est_h+60.0>1071.0 and self.y>74.0:
+                    self.new_page()
+                elif len(band.columns)>1 and self.y+band.est_h>1071.0 and self.y>74.0:
+                    self.new_page()
+                row_start_page=len(self.pages)-1
+                row_start_y=self.y
+                col_end_states=[]
+                for col in band.columns:
                     self.page=self.pages[row_start_page]
-                    self.emit(marks.line((div_x,row_start_y+2.0),(div_x,div_y1)),0,0,pin=False,overshoot=0.4,stroke_width=self.style.get('width',1.1)*0.78)
-        return self.pages,self.mapping,self.warnings
+                    self.y=row_start_y
+                    for bi_pos,idx in enumerate(col.block_indices):
+                        blk=blocks[idx]
+                        blk_num=block_item_number(blk,has_numbered_headings)
+                        if blk_num is not None:
+                            active_num=blk_num
+                        self._active_item_num=active_num
+                        if bi_pos>0 and not is_lined:
+                            prev_kind=blocks[col.block_indices[bi_pos-1]]['kind']
+                            self.y+=2.0 if prev_kind in ('math','plot','table','diagram') else (4.0 if mode=='compact' else 6.0)
+                        slot=slot_for_profile(profiles[idx],col,mode)
+                        entry=self._render_block(idx,blk,slot)
+                        entry['layoutEnd']={'page':len(self.pages)-1,'y':self.y,'maxY':self.y,'t':self.clock}
+                        self.progress(idx,f'Completed block {idx+1}',1)
+                    col_end_states.append((len(self.pages)-1,self.y))
+                max_page=max(p for p,_ in col_end_states)
+                self.page=self.pages[max_page]
+                self.y=max(y for p,y in col_end_states if p==max_page)
+                prev_band_page=max_page
+                prev_band_y=self.y
+                prev_band_kind=blocks[band.columns[-1].block_indices[-1]]['kind']
+                if getattr(band,'divider',False) and len(band.columns)==2 and all(p==row_start_page for p,_ in col_end_states):
+                    div_x=0.5*((band.columns[0].x+band.columns[0].width)+band.columns[1].x)
+                    div_y1=max(row_start_y+4.0,self.y-4.0)
+                    if div_y1>row_start_y+18.0:
+                        self.page=self.pages[row_start_page]
+                        self.emit(marks.line((div_x,row_start_y+2.0),(div_x,div_y1)),0,0,pin=False,overshoot=0.4,stroke_width=self.style.get('width',1.1)*0.78)
+            return self.pages,self.mapping,self.warnings
+        finally:
+            if self.personal_pen is not None and hasattr(self.personal_pen,'release_device'):
+                self.personal_pen.release_device()
 
 
 def regenerate_block(store,profile,previous,spec,selected,seed,cancel,progress):

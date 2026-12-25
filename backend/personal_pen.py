@@ -1,6 +1,7 @@
 """Optional loader for Colab Pro fine-tuned personal stroke diffusion checkpoints."""
 import contextlib
 import math
+import os
 from pathlib import Path
 
 from . import ocr_verifier
@@ -25,16 +26,22 @@ def has_personal_checkpoint(models_dir, profile_id):
 class PersonalStrokePen:
     """Runs a user's Colab-trained personal stroke checkpoint (Luhman Writer v1 or legacy StrokeDenoiser)."""
 
-    def __init__(self, checkpoint_path):
+    def __init__(self, checkpoint_path, fast_mode=None):
         import torch
         from torch import nn
 
         self.torch = torch
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        self._use_bf16 = (
-            (self.device == 'cpu' and ocr_verifier._cpu_bf16_supported(torch))
-            or (self.device == 'cuda' and torch.cuda.is_bf16_supported())
-        )
+        self.fast_mode = (os.environ.get('NH_FAST_MODE') == '1') if fast_mode is None else bool(fast_mode)
+        self._resident = False
+        self._on_device = False
+        if self.device == 'cuda':
+            self._amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            self._use_bf16 = bool(torch.cuda.is_bf16_supported())
+        else:
+            cpu_bf16 = ocr_verifier._cpu_bf16_supported(torch)
+            self._amp_dtype = torch.bfloat16 if cpu_bf16 else None
+            self._use_bf16 = bool(cpu_bf16)
         state = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
 
         if isinstance(state, dict) and state.get('arch') == 'luhman_writer_v1':
@@ -405,6 +412,25 @@ class PersonalStrokePen:
                 out.append((res, score, passed_fast))
             return out
 
+    def _ensure_on_device(self):
+        if not getattr(self, '_on_device', False):
+            self.model.to(self.device)
+            self._on_device = True
+
+    def pin_to_device(self):
+        """Keep model weights resident on self.device across multiple word calls."""
+        self._resident = True
+        self._ensure_on_device()
+
+    def release_device(self):
+        """Unpin model weights and return them to CPU, releasing CUDA cache once."""
+        self._resident = False
+        if getattr(self, '_on_device', False):
+            self.model.to('cpu')
+            self._on_device = False
+        if self.device == 'cuda':
+            self.torch.cuda.empty_cache()
+
     def _write_luhman(self, text, seed, cancel=None, progress=None, style_index=None, _depth=0):
         import statistics
         if any(char not in CHARS for char in text):
@@ -413,7 +439,7 @@ class PersonalStrokePen:
             raise InvalidText('Each handwriting run must contain between 1 and 110 characters.')
         if _depth == 0:
             self.stats['total'] += 1
-            self.model.to(self.device)
+            self._ensure_on_device()
         try:
             if text == '-':
                 import numpy as np
@@ -466,6 +492,7 @@ class PersonalStrokePen:
                     + 0.30 * attn_score
                 )
 
+            fast_mode = bool(getattr(self, 'fast_mode', False))
             if len(text) == 1:
                 best_rows, best_ver, best_rank = None, None, -1e9
                 passing_any = []
@@ -479,6 +506,9 @@ class PersonalStrokePen:
                     (6, 1.9, 1.0, 48751),
                     (7, 2.0, 1.0, 56873),
                 ]
+                if fast_mode:
+                    single_cfgs = single_cfgs[:4]
+                early_k = 1 if fast_mode else 2
                 for step_k, (offset, s_cfg, s_mult, s_base) in enumerate(single_cfgs):
                     s_idx = (base_idx + offset) % max(1, len(self.styles))
                     s_seeds = [seed + s_base + j * 1009 for j in range(8)]
@@ -497,7 +527,7 @@ class PersonalStrokePen:
                         if _depth == 0:
                             self.stats['r1_pass' if step_k == 0 else 'r2_pass'] += 1
                         return max(passing_clean, key=lambda t: t[0])[1]
-                    if step_k >= 2 and passing_any:
+                    if step_k >= early_k and passing_any:
                         _, best_k, best_any_rows = max(passing_any, key=lambda t: t[0])
                         if _depth == 0:
                             self.stats['r1_pass' if best_k == 0 else 'r2_pass'] += 1
@@ -540,11 +570,18 @@ class PersonalStrokePen:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
+            is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
+            is_caps_text = not is_num_text and is_all_caps_word(text)
+            strict_clean = is_num_text or is_caps_text
             clean1 = [t for t in passing_all if t[1].get('clean_pass')]
             if clean1:
                 if _depth == 0:
                     self.stats['r1_pass'] += 1
                 return max(clean1, key=lambda t: t[0])[2]
+            if fast_mode and not strict_clean and passing_all:
+                if _depth == 0:
+                    self.stats['r1_pass'] += 1
+                return max(passing_all, key=lambda t: t[0])[2]
 
             # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
             pred_lens = [len(v['pred']) for v in vers1 if v['pred']]
@@ -567,15 +604,20 @@ class PersonalStrokePen:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
-            is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
-            is_caps_text = not is_num_text and is_all_caps_word(text)
-            strict_clean = is_num_text or is_caps_text
-            sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)] if _depth > 0 else [
-                (2, 2.15, 1.12 if is_num_text else 1.0, 8111),
-                (3, 2.30, 1.18 if is_num_text else 1.10, 12197),
-                (4, 2.35, 1.06 if is_num_text else 0.94, 16273),
-                (5, 2.45, 1.12 if is_num_text else 1.05, 20353),
-            ]
+            if _depth > 0:
+                sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)]
+            else:
+                base_sweeps = [
+                    (2, 2.15, 1.12 if is_num_text else 1.0, 8111),
+                    (3, 2.30, 1.18 if is_num_text else 1.10, 12197),
+                    (4, 2.35, 1.06 if is_num_text else 0.94, 16273),
+                    (5, 2.45, 1.12 if is_num_text else 1.05, 20353),
+                ]
+                if strict_clean:
+                    sweep_cfgs = base_sweeps[:2] if fast_mode else base_sweeps
+                else:
+                    # Cap Round 2b sweeps for prose (e.g. long Indonesian words) to avoid spending 15-20s on one word
+                    sweep_cfgs = base_sweeps[:1] if fast_mode else base_sweeps[:2]
             if passing_all:
                 clean_all = [t for t in passing_all if t[1].get('clean_pass')]
                 best_pass_neat = max(passing_all, key=lambda t: t[0])[1].get('neatness', 0.0)
@@ -779,18 +821,19 @@ class PersonalStrokePen:
                 self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
             return best_rows
         finally:
-            if _depth == 0:
-                self.model.to('cpu')
-                if self.device == 'cuda':
-                    self.torch.cuda.empty_cache()
+            if _depth == 0 and not getattr(self, '_resident', False):
+                self.release_device()
 
     def _autocast_ctx(self):
+        amp_dtype = getattr(self, '_amp_dtype', None)
+        if amp_dtype is not None:
+            return self.torch.amp.autocast(self.device, dtype=amp_dtype)
         if getattr(self, '_use_bf16', False):
             return self.torch.amp.autocast(self.device, dtype=self.torch.bfloat16)
         return contextlib.nullcontext()
 
     def _sample_multi_word_batch(self, items, cfg_scale=None, style_index=None, cancel=None):
-        """Run one fused 60-step CFG diffusion pass for up to 4 length-bucketed words."""
+        """Run one fused 60-step CFG diffusion pass for up to 16 length-bucketed words (4 on CPU)."""
         import numpy as np
         torch = self.torch
         if not items:
@@ -899,11 +942,14 @@ class PersonalStrokePen:
                 + 0.30 * attn_score
             )
 
-        self.model.to(self.device)
+        batch_words = 16 if self.device == 'cuda' else 4
+        fast_mode = bool(getattr(self, 'fast_mode', False))
+        was_resident = getattr(self, '_resident', False)
+        self.pin_to_device()
         try:
             for b_items in buckets.values():
-                for start in range(0, len(b_items), 4):
-                    chunk = b_items[start:start + 4]
+                for start in range(0, len(b_items), batch_words):
+                    chunk = b_items[start:start + batch_words]
                     if len(chunk) == 1:
                         fallback_indices.append(chunk[0][0])
                         continue
@@ -912,21 +958,24 @@ class PersonalStrokePen:
                     for local_i, (orig_i, w, _) in enumerate(chunk):
                         cands = grouped[local_i]
                         vers = verifier.verify_batch([c[0] for c in cands], w)
+                        is_num_w = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
+                        strict_w = is_num_w or is_all_caps_word(w)
                         clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('clean_pass')]
+                        if not clean and fast_mode and not strict_w:
+                            clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
                         if clean:
                             self.stats['total'] += 1
                             self.stats['r1_pass'] += 1
                             results[orig_i] = max(clean, key=lambda t: t[0])[1]
                         else:
                             fallback_indices.append(orig_i)
-        finally:
-            self.model.to('cpu')
-            if self.device == 'cuda':
-                self.torch.cuda.empty_cache()
 
-        for orig_i in fallback_indices:
-            w, s = word_seed_pairs[orig_i]
-            results[orig_i] = self._write_luhman(w, s, cancel=cancel, style_index=style_index)
+            for orig_i in fallback_indices:
+                w, s = word_seed_pairs[orig_i]
+                results[orig_i] = self._write_luhman(w, s, cancel=cancel, style_index=style_index)
+        finally:
+            if not was_resident:
+                self.release_device()
         return results
 
     def write(self, text, seed, cancel=None, progress=None, style_index=None):
@@ -942,7 +991,7 @@ class PersonalStrokePen:
         betas = torch.linspace(1e-4, 0.02, self.t_steps, device=self.device)
         alphas = 1.0 - betas
         alpha_bars = torch.cumprod(alphas, dim=0)
-        self.model.to(self.device)
+        self._ensure_on_device()
         try:
             with torch.inference_mode():
                 x = torch.randn((1, length, 3), generator=gen, device=self.device)
@@ -965,6 +1014,5 @@ class PersonalStrokePen:
                     raise EngineUnavailable('The personal stroke checkpoint returned invalid strokes.')
                 return out
         finally:
-            self.model.to('cpu')
-            if self.device == 'cuda':
-                torch.cuda.empty_cache()
+            if not getattr(self, '_resident', False):
+                self.release_device()
