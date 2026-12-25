@@ -193,6 +193,47 @@ def _digit_component_slant(strokes) -> float:
     return (statistics.mean(top_x) - statistics.mean(bot_x)) / h
 
 
+def _cap_glyph_abn_penalty(ch: str, cl_positions) -> float:
+    """Geometric quality penalty for commonly warped capital glyphs A, B, and N."""
+    pts = [p for st in cl_positions for p in st]
+    if not pts:
+        return 0.0
+    c_minx = min(p[0] for p in pts)
+    c_maxx = max(p[0] for p in pts)
+    c_miny = min(p[1] for p in pts)
+    c_maxy = max(p[1] for p in pts)
+    c_w = max(0.05, c_maxx - c_minx)
+    c_h = max(0.05, c_maxy - c_miny)
+    if ch == 'A':
+        for st in cl_positions:
+            sxs = [p[0] for p in st]
+            sys_ = [p[1] for p in st]
+            bw, bh = max(sxs) - min(sxs), max(sys_) - min(sys_)
+            ym = 0.5 * (min(sys_) + max(sys_))
+            if bh < 0.25 * c_h and bw > 0.45 * c_w and ym > c_miny + 0.78 * c_h:
+                return 1.8
+    elif ch == 'B':
+        y_lo = c_miny + 0.22 * c_h
+        y_hi = c_maxy - 0.22 * c_h
+        x_lim = c_minx + 0.24 * c_w
+        left_ys = []
+        for st in cl_positions:
+            for (ax, ay), (bx, by) in zip(st, st[1:]):
+                steps = max(2, int(max(abs(bx - ax), abs(by - ay)) / max(0.05, 0.08 * c_h)) + 1)
+                for k in range(steps + 1):
+                    t = k / steps
+                    px = ax + (bx - ax) * t
+                    py = ay + (by - ay) * t
+                    if px <= x_lim and y_lo <= py <= y_hi:
+                        left_ys.append(py)
+        if len(left_ys) < 2 or (max(left_ys) - min(left_ys)) < 0.40 * c_h:
+            return 1.8
+    elif ch == 'N':
+        if c_w / c_h > 1.05:
+            return (c_w / c_h - 1.05) * 3.5
+    return 0.0
+
+
 def stroke_neatness_score(rows, target: str) -> float:
     """Return geometric neatness score (0 is ideal, negative penalizes floating/canyons/wavy strokes)."""
     positions = _decode_clean_polylines(rows)
@@ -355,6 +396,8 @@ def stroke_neatness_score(rows, target: str) -> float:
         raw_h = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
         if raw_h / raw_w < 1.25:
             upright_pen = (1.28 - raw_h / raw_w) * 2.4
+    elif len(tgt_stripped) == 1 and tgt_stripped in ('A', 'B', 'N'):
+        upright_pen += _cap_glyph_abn_penalty(tgt_stripped, positions)
 
     slant_pen = 0.0
     if is_numeric:
@@ -1047,8 +1090,11 @@ def stroke_neatness_score(rows, target: str) -> float:
                     mm_c = max(cap_hs) / max(0.1, min(cap_hs))
                     if cv_c > 0.17:
                         word_pen += (cv_c - 0.17) * 5.0
-                    if mm_c > 1.42:
-                        word_pen += (mm_c - 1.42) * 2.2
+                    if mm_c > 1.32:
+                        word_pen += (mm_c - 1.32) * 3.5
+                    for h_c in cap_hs:
+                        if h_c < 0.78 * med_ch:
+                            word_pen += (0.80 - h_c / med_ch) * 5.0
                     # Level baseline & top cap-line (excluding J if present)
                     base_cls = cap_cl
                     if 'J' in target and len(cap_cl) > target.count('J'):
@@ -1060,6 +1106,10 @@ def stroke_neatness_score(rows, target: str) -> float:
                             word_pen += (abs(c['maxy'] - med_bot_c) / med_ch - 0.14) * 3.0
                         if abs(c['miny'] - med_top_c) > 0.18 * med_ch:
                             word_pen += (abs(c['miny'] - med_top_c) / med_ch - 0.18) * 2.5
+            if len(cap_cl) == len(alphas_cap):
+                for ch_c, cl_c in zip(alphas_cap, cap_cl):
+                    if ch_c in ('A', 'B', 'N'):
+                        word_pen += _cap_glyph_abn_penalty(ch_c, [positions[i] for i in cl_c['indices']])
         cap_eff = sum(0.55 if c == 'I' else (1.28 if c in 'MW' else 1.12) for c in target)
         if cap_eff > 0.5 and (raw_w / core_h) < 0.45 * cap_eff:
             word_pen += (0.45 * cap_eff - (raw_w / core_h)) * 1.4
@@ -1404,7 +1454,9 @@ class WordVerifier:
                                 or (is_caps_tgt and (
                                     (t_ch in ('u', 'y') and p_ch == '4')
                                     or (t_ch == 's' and p_ch in ('5', '$'))
-                                    or (t_ch == 'b' and p_ch in ('8', '6'))
+                                    or (t_ch == 'b' and p_ch in ('3', '8', '6', '5'))
+                                    or (t_ch == 'n' and p_ch in ('w', 'm', 'h', 'u'))
+                                    or (t_ch == 'a' and p_ch in ('4', 'd', 'o', 'v'))
                                 ))
                             ):
                                 nar_fail = True

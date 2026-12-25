@@ -439,6 +439,78 @@ class MultiColumnRegenerationTests(unittest.TestCase):
             right_min_x = min(p['x'] for s in dpages[0]['strokes'] if s['id'] in right_ids for p in s['points'])
             self.assertLess(left_max_x, right_min_x)
 
+    def test_math_aware_tokens_preserve_glued_prefix_and_pseudocode_indent(self):
+        from backend.layout import _split_math_aware_tokens, normalize_pseudocode_indentation
+
+        self.assertEqual(_split_math_aware_tokens('elemen ke-$i$ adalah'), ['elemen', 'ke-$i$', 'adalah'])
+        self.assertEqual(_split_math_aware_tokens('($x$) dan $O(1)$,'), ['($x$)', 'dan', '$O(1)$,'])
+
+        clrs = [
+            'CLIMBING-STAIRS(n)',
+            '1 if n = 1 return 1',
+            '2 let dp[1 to n] be a new array',
+            '3 dp[1] = 1, dp[2] = 2',
+            '4 for i = 3 to n',
+            '5 dp[i] = dp[i-1] + dp[i-2]',
+            '6 return dp[n]',
+        ]
+        indented = normalize_pseudocode_indentation(clrs)
+        self.assertEqual(indented[1], '1 if n = 1 return 1')
+        self.assertEqual(indented[2], '2 let dp[1 to n] be a new array')
+        self.assertEqual(indented[4], '4 for i = 3 to n')
+        self.assertEqual(indented[5], '5     dp[i] = dp[i-1] + dp[i-2]')
+        self.assertEqual(indented[6], '6 return dp[n]')
+
+        # Explicit indentation is preserved untouched
+        explicit = ['1 for i = 1 to n', '2   x = x + 1', '3 return x']
+        self.assertEqual(normalize_pseudocode_indentation(explicit), explicit)
+
+        # Prose numbered list is untouched
+        prose = ['1. Jelaskan konsep dasar', '2. Sebutkan contoh nyata', '3. Bandingkan kedua metode']
+        self.assertEqual(normalize_pseudocode_indentation(prose), prose)
+
+    def test_table_single_header_rule_and_organic_non_straight_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            profile = {
+                'id': store.new_id(), 'name': 'Tbl', 'revision': 1, 'references': [],
+                'motionSource': 'inferred', 'style': {**DEFAULT_STYLE, 'variation': 0.8}, 'symbols': {},
+            }
+            spec = page_spec({
+                'blocks': [{
+                    'kind': 'table',
+                    'headers': ['i', 'A[i]', 'best'],
+                    'rows': [['1', '-1', '-1'], ['2', '3', '3']],
+                    'borders': 'open',
+                }],
+            })
+            fake_pen = lambda _s, content, _seed, _cb: np.array(
+                [[0.0, 0.0, 1.0]] + [[2.0, -3.0, 0.0], [2.0, 3.0, 0.0], [1.5, 0.0, 1.0]] * max(1, len(content)),
+                dtype=np.float32,
+            )
+            with patch.object(Builder, '_run_pen', fake_pen):
+                pages, _, _ = Builder(store, profile, spec, seed=13).build()
+            strokes = pages[0]['strokes']
+            h_rules = []
+            v_rules = []
+            for s in strokes:
+                xs = [p['x'] for p in s['points']]
+                ys = [p['y'] for p in s['points']]
+                span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
+                if span_x > 120.0 and span_y < 15.0:
+                    h_rules.append(s)
+                elif span_y > 60.0 and span_x < 15.0:
+                    v_rules.append(s)
+            # Single header horizontal rule (not doubled)
+            self.assertEqual(len(h_rules), 1)
+            self.assertEqual(len(v_rules), 2)
+            # Lines must have organic non-zero perpendicular wobble (not strictly straight)
+            h_ys = [p['y'] for p in h_rules[0]['points']]
+            self.assertGreater(max(h_ys) - min(h_ys), 0.3)
+            for vs in v_rules:
+                v_xs = [p['x'] for p in vs['points']]
+                self.assertGreater(max(v_xs) - min(v_xs), 0.3)
+
 
 if __name__ == '__main__':
     unittest.main()

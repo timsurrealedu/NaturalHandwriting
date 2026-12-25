@@ -711,7 +711,9 @@ def _render_via_colab(
             tf.extractall(out_dir)
 
         res_file = out_dir / "_result.json"
-        meta = json.loads(res_file.read_text(encoding="utf-8"))
+        raw_res = res_file.read_text(encoding="utf-8")
+        json_start = raw_res.find("{")
+        meta = json.loads(raw_res[json_start:] if json_start >= 0 else raw_res)
         res_file.unlink(missing_ok=True)
 
         remote_written = meta.get("outputs") or {}

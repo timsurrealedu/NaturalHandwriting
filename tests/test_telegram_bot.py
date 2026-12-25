@@ -98,6 +98,21 @@ class DrafterTests(unittest.TestCase):
         self.assertIn("$x_1 + y_2 = z$", txt)
         self.assertEqual(clean["blocks"][1]["latex"], "curr_max = x_1 + y_2")
 
+    def test_sanitize_spec_prose_preserves_multiline_pseudocode_indent(self):
+        raw = {
+            "title": "Pseudocode",
+            "blocks": [
+                {
+                    "kind": "text",
+                    "text": "CLIMBING-STAIRS(n)\n4 for i = 3 to n\n5     dp[i] = dp[i-1] + dp[i-2]\n    return dp[n]",
+                }
+            ],
+        }
+        clean = drafter.sanitize_spec_prose(raw)
+        lines = clean["blocks"][0]["text"].split("\n")
+        self.assertEqual(lines[2], "5     dp[i] = dp[i-1] + dp[i-2]")
+        self.assertEqual(lines[3], "    return dp[n]")
+
     def test_draft_spec_auto_repairs_once_and_formats_preview(self):
         responses = [
             json.dumps({"title": "Bad Draft", "blocks": [{"kind": "bogus", "text": "x"}]}),

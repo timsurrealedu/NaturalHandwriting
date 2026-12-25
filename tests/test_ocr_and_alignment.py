@@ -1795,6 +1795,54 @@ class OcrAndAlignmentTests(unittest.TestCase):
             b.glyph('.', 100.0, 100.0, 6.0, 20.0)
             _assert_dot(b.pages[0]['strokes'][-1], 115.2)
 
+    def test_cap_abn_penalties_and_trailing_hyphen_peel(self):
+        from backend.generation import split_word_punct_pieces
+        from backend.ocr_verifier import _cap_glyph_abn_penalty
+
+        # Triangle-like 'A' with bar in bottom 22%
+        tri_a = [[(0.0, 6.0), (2.5, 0.0), (5.0, 6.0)], [(0.5, 5.5), (4.5, 5.5)]]
+        self.assertGreater(_cap_glyph_abn_penalty('A', tri_a), 1.0)
+        good_a = [[(0.0, 6.0), (2.5, 0.0)], [(2.5, 0.0), (5.0, 6.0)], [(1.2, 3.7), (3.8, 3.7)]]
+        self.assertEqual(_cap_glyph_abn_penalty('A', good_a), 0.0)
+
+        # Stemless '3'-like 'B'
+        three_b = [[(1.5, 0.0), (3.0, 1.5), (1.5, 3.0), (3.0, 4.5), (1.5, 6.0)]]
+        self.assertGreater(_cap_glyph_abn_penalty('B', three_b), 1.0)
+        good_b = [[(0.0, 0.0), (0.0, 3.0), (0.0, 6.0)], [(0.0, 0.0), (2.8, 1.5), (0.0, 3.0), (2.8, 4.5), (0.0, 6.0)]]
+        self.assertEqual(_cap_glyph_abn_penalty('B', good_b), 0.0)
+
+        # Over-wide 'W'-like 'N'
+        wide_n = [[(0.0, 6.0), (0.0, 0.0), (8.0, 6.0), (8.0, 0.0)]]
+        self.assertGreater(_cap_glyph_abn_penalty('N', wide_n), 0.5)
+        good_n = [[(0.0, 6.0), (0.0, 0.0), (4.0, 6.0), (4.0, 0.0)]]
+        self.assertEqual(_cap_glyph_abn_penalty('N', good_n), 0.0)
+
+        # Trailing hyphen peel for 'ke-' (before inline $i$), keeping '-9,04' untouched
+        self.assertEqual(split_word_punct_pieces('ke-', lambda ch: ch == '-'), ([], ['ke'], ['-']))
+        self.assertEqual(split_word_punct_pieces('-9,04', lambda ch: ch == '-'), ([], ['-9,04'], []))
+
+        # Undersized initial 'c' in an all-caps word (e.g. cLIMBING) fails neatness and gets scaled up by _neural_aligned
+        import statistics
+        from types import SimpleNamespace
+        tiny_c_raw = _strokes_to_deltas([
+            [(2.0, 2.7), (0.2, 2.7), (0.2, 6.0), (2.0, 6.0)],          # tiny C (h=3.3 = 0.55x of 6.0)
+            [(3.0, 0.0), (3.0, 6.0), (5.0, 6.0)],                       # L (h=6.0)
+            [(6.0, 0.0), (6.0, 6.0)],                                   # I (h=6.0)
+            [(7.2, 6.0), (7.2, 0.0), (8.6, 3.0), (10.0, 0.0), (10.0, 6.0)],  # M (h=6.0)
+        ])
+        self.assertLess(stroke_neatness_score(tiny_c_raw, 'CLIM'), -0.8)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'TinyC')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'CLIM'}]})
+            b = Builder(store, profile, spec, seed=5)
+            b.rng = random.Random(5)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            b._run_pen = lambda content, seed, cb: tiny_c_raw
+            out_clim, _, _ = b._neural_aligned('CLIM', 18.0)
+            hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in out_clim]
+            self.assertGreaterEqual(hs[0], 0.85 * statistics.median(hs))
+
 
 if __name__ == '__main__':
     unittest.main()

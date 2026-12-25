@@ -60,6 +60,7 @@ RENDERER SAFETY RULES (MANDATORY):
 - Do NOT insert manual mid-sentence newlines in prose paragraphs; the renderer wraps full lines automatically.
 - Keep diagram coordinates compact starting near (0, 0) (around 260-340 px wide).
 - For pseudocode blocks, set "layout": {"breakBefore": true} so blocks stay intact on one page.
+- For pseudocode blocks, indent loop and conditional bodies with 4 spaces (for numbered CLRS lines put 4 extra spaces after the line number, e.g. "5     dp[i] = dp[i-1] + dp[i-2]"; for unnumbered lines use "    dp[i] = ..."). Keep single-line "if n = 1 return 1" unindented.
 - Allowed layout modes: "auto" or "compact". Do not emit paper colors unless the user explicitly asked.
 """
 
@@ -93,8 +94,20 @@ def _sanitize_prose_segment(seg: str) -> str:
     s = s.replace("_", "")
     s = re.sub(r"\s+,", ",", s)
     s = re.sub(r",\s*,+", ", ", s)
-    s = re.sub(r"[ \t]{2,}", " ", s)
-    return s
+    cleaned_lines = []
+    for ln in s.replace("\t", "    ").split("\n"):
+        m_num = re.match(r"^(\s*\d+[.)]?)( {2,})(.*)$", ln)
+        if m_num:
+            prefix, rest = m_num.group(1) + m_num.group(2), m_num.group(3)
+            cleaned_lines.append(prefix + re.sub(r" {2,}", " ", rest))
+        else:
+            m_lead = re.match(r"^( +)(.*)$", ln)
+            if m_lead:
+                prefix, rest = m_lead.group(1), m_lead.group(2)
+                cleaned_lines.append(prefix + re.sub(r" {2,}", " ", rest))
+            else:
+                cleaned_lines.append(re.sub(r" {2,}", " ", ln))
+    return "\n".join(cleaned_lines)
 
 
 def sanitize_prose_text(text: str) -> str:
@@ -122,7 +135,11 @@ def sanitize_spec_prose(raw_spec: dict[str, Any]) -> dict[str, Any]:
             continue
         kind = blk.get("kind")
         if kind in ("text", "heading") and isinstance(blk.get("text"), str):
-            blk["text"] = sanitize_prose_text(blk["text"]).strip()
+            sanitized = sanitize_prose_text(blk["text"])
+            if kind == "text" and "\n" in sanitized:
+                blk["text"] = "\n".join(ln.rstrip() for ln in sanitized.split("\n")).strip("\n")
+            else:
+                blk["text"] = sanitized.strip()
         elif kind == "table":
             for key in ("headers", "footer"):
                 if isinstance(blk.get(key), list):

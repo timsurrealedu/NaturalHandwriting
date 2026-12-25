@@ -598,6 +598,45 @@ def sketchy_axis(p0, p1, rng, variation=0.65, overshoot=1.4, bounds=None):
     return out
 
 
+def sketchy_table_line(p0, p1, rng, variation=0.65, overshoot=1.4, bounds=None):
+    """Hand-drawn table rule with asymmetric overshoot, subtle tilt, and noticeable C1 wrist drift."""
+    intensity = max(0.0, min(1.6, variation / 0.65))
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    length = math.hypot(dx, dy)
+    if intensity <= 0.01 or length < 2.0:
+        return line(p0, p1)
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    len_s = min(1.0, length / 160.0)
+    ov_s = max(0.6, overshoot / 1.4)
+    ext_start = min(5.5, length * 0.04, rng.uniform(1.5, 5.5) * intensity * ov_s)
+    ext_end = min(5.5, length * 0.04, rng.uniform(1.5, 5.5) * intensity * ov_s)
+    tilt_start = max(-3.0, min(3.0, rng.gauss(0.0, 1.4))) * intensity * len_s
+    tilt_end = max(-3.0, min(3.0, rng.gauss(0.0, 2.0))) * intensity * len_s
+
+    start = (p0[0] - ux * ext_start + nx * tilt_start, p0[1] - uy * ext_start + ny * tilt_start)
+    end = (p1[0] + ux * ext_end + nx * tilt_end, p1[1] + uy * ext_end + ny * tilt_end)
+    pts = _resample_polyline([start, end], step=6.0)
+    s_vals = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        s_vals.append(s_vals[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+
+    macro = _smooth_1d_noise(s_vals, rng.uniform(120.0, 200.0), 2.4 * intensity * len_s, rng)
+    wrist = _smooth_1d_noise(s_vals, rng.uniform(48.0, 85.0), 1.45 * intensity, rng)
+    grain = _smooth_1d_noise(s_vals, rng.uniform(18.0, 30.0), 0.45 * intensity, rng)
+
+    max_off = 4.2 * intensity
+    out = []
+    for (px, py), d_m, d_w, d_g in zip(pts, macro, wrist, grain):
+        off = max(-max_off, min(max_off, d_m + d_w + d_g))
+        ox, oy = px + nx * off, py + ny * off
+        if bounds is not None:
+            ox = max(bounds[0], min(bounds[1], ox))
+            oy = max(bounds[2], min(bounds[3], oy))
+        out.append((ox, oy))
+    return out
+
+
 def sample_axis(axis_path, coord, axis=0):
     """Interpolate perpendicular coordinate of axis_path at coord (axis=0: y(x), axis=1: x(y))."""
     if not axis_path:

@@ -203,6 +203,24 @@ class MathLayoutTests(unittest.TestCase):
         )
         self.assertEqual(new_blocks[0]['layoutStart']['y'], 74.0)
 
+    def test_bracket_spacing_before_and_inside_square_brackets(self):
+        for expr, lead_tok in ((r'\mu[1]', 'μ'), (r'dp[1]', 'p'), (r'A[i]', 'A')):
+            measured = measure_latex(expr, base_size=24.0)
+            toks = measured['tokens']
+            lb = next(t for t in toks if t['text'] == '[')
+            rb = next(t for t in toks if t['text'] == ']')
+            prev_t = next(t for t in toks if t['text'].endswith(lead_tok) and t['x'] < lb['x'])
+            inner_t = next(t for t in toks if t['x'] > lb['x'] and t['x'] < rb['x'])
+            gap_before = lb['x'] - (prev_t['x'] + prev_t['width'])
+            gap_inside_left = inner_t['x'] - (lb['x'] + lb['width'])
+            gap_inside_right = rb['x'] - (inner_t['x'] + inner_t['width'])
+            self.assertGreaterEqual(gap_before, 4.5, expr)
+            self.assertGreaterEqual(gap_inside_left, 4.5, expr)
+            self.assertGreaterEqual(gap_inside_right, 4.5, expr)
+            for tok in toks:
+                self.assertGreaterEqual(tok['x'], 0.0, expr)
+                self.assertLessEqual(tok['x'] + tok['width'], measured['width'] + 0.05, expr)
+
 
 if __name__ == '__main__':
     unittest.main()

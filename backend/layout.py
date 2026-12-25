@@ -158,16 +158,149 @@ def word_visual_units(word: str) -> float:
     )
 
 
+_NUMBERED_INDENT_RE = re.compile(r'^(\s*)(\d+[.)]?)( {2,})(.+)$')
+_NUMBERED_LINE_RE = re.compile(r'^(\s*)(\d+[.)]?)( +)(.+)$')
+_PSEUDO_LINE_RE = re.compile(
+    r'^\s*(?:\d+[.)]?\s+)?(?:'
+    r'(?:for|while|if|else\s+if|elseif|elif|else|repeat|until|return|let|end|endif|endfor|endwhile|procedure|function|algorithm)\b'
+    r'|[A-Za-z][A-Za-z0-9]*\s*\[[^\]]+\]\s*='
+    r')',
+    re.I,
+)
+_PSEUDO_CLOSE_RE = re.compile(r'^(?:end|endif|endfor|endwhile|until)\b', re.I)
+_PSEUDO_ELSE_RE = re.compile(r'^(?:else\s+if|elseif|elif|else)\b', re.I)
+_PSEUDO_LOOP_RE = re.compile(r'^(?:for|while|repeat)\b', re.I)
+_PSEUDO_IF_RE = re.compile(r'^if\b', re.I)
+_PSEUDO_RETURN_RE = re.compile(r'^return\b', re.I)
+_PSEUDO_HEADER_RE = re.compile(r'^(?:procedure|function|algorithm)\b|^[A-Z][A-Z0-9-]+\s*\(', re.I)
+
+
+def split_numbered_indent(line: str) -> tuple[str, str | None, int, str]:
+    """Parse CLRS-style numbered indented line into (lead_ws, num_tok, post_num_spaces, body)."""
+    expanded = line.replace('\t', '    ')
+    m = _NUMBERED_INDENT_RE.match(expanded)
+    if not m:
+        stripped = expanded.lstrip(' ')
+        return expanded[:len(expanded) - len(stripped)], None, 0, stripped
+    return m.group(1), m.group(2), len(m.group(3)), m.group(4)
+
+
+def _strip_line_number(line: str) -> tuple[str, str]:
+    m = _NUMBERED_LINE_RE.match(line)
+    if m:
+        return m.group(2), m.group(4).strip()
+    return '', line.strip()
+
+
+def is_pseudocode_block(raw_lines: list[str]) -> bool:
+    """Return True for multi-line blocks (>=3 non-empty lines) with >=2 pseudocode lines."""
+    non_empty = [ln for ln in raw_lines if ln.strip()]
+    if len(non_empty) < 3:
+        return False
+    hits = 0
+    for ln in non_empty:
+        if re.match(r'^\s*\d+[.)]\s+[A-Z]', ln) and not re.search(r'[=\[\]()<>]', ln):
+            continue
+        if _PSEUDO_LINE_RE.match(ln):
+            hits += 1
+    return hits >= 2
+
+
+def normalize_pseudocode_indentation(raw_lines: list[str]) -> list[str]:
+    """Auto-indent unindented pseudocode blocks with 4 spaces per nesting level."""
+    lines = [ln.replace('\t', '    ') for ln in raw_lines]
+    if not is_pseudocode_block(lines):
+        return lines
+    for ln in lines:
+        if not ln.strip():
+            continue
+        if re.match(r'^ {2,}\S', ln) or _NUMBERED_INDENT_RE.match(ln):
+            return lines
+
+    non_empty_indices = [i for i, ln in enumerate(lines) if ln.strip()]
+    has_explicit_end = any(
+        _PSEUDO_CLOSE_RE.match(_strip_line_number(lines[i])[1]) for i in non_empty_indices
+    )
+    out = list(lines)
+    stack: list[list] = []
+    for pos, idx in enumerate(non_empty_indices):
+        num_tok, body = _strip_line_number(lines[idx])
+        is_last = (pos == len(non_empty_indices) - 1)
+        next_is_header = (
+            not is_last
+            and bool(_PSEUDO_HEADER_RE.match(_strip_line_number(lines[non_empty_indices[pos + 1]])[1]))
+        )
+        if _PSEUDO_CLOSE_RE.match(body):
+            if stack:
+                stack.pop()
+            level = len(stack)
+        elif _PSEUDO_ELSE_RE.match(body):
+            while stack and stack[-1][0] != 'if':
+                stack.pop()
+            if stack and stack[-1][0] == 'if':
+                stack.pop()
+            level = len(stack)
+            if re.match(r'^(?:else\s+if|elseif|elif)\b', body, re.I):
+                if not re.search(r'\breturn\b', body, re.I):
+                    stack.append(['if', 0])
+            else:
+                stack.append(['else', 0])
+        elif (
+            _PSEUDO_RETURN_RE.match(body)
+            and stack
+            and stack[-1][0] in ('for', 'while', 'else', 'if')
+            and stack[-1][1] >= 1
+            and not has_explicit_end
+            and (is_last or next_is_header)
+        ):
+            while stack and stack[-1][0] in ('for', 'while', 'else', 'if'):
+                stack.pop()
+            level = len(stack)
+        elif _PSEUDO_HEADER_RE.match(body) and not _PSEUDO_LOOP_RE.match(body) and not _PSEUDO_IF_RE.match(body):
+            stack.clear()
+            level = 0
+        else:
+            level = len(stack)
+            if stack:
+                stack[-1][1] += 1
+            if _PSEUDO_LOOP_RE.match(body):
+                if not re.search(r'\breturn\b', body, re.I):
+                    stack.append([body.split()[0].lower(), 0])
+            elif _PSEUDO_IF_RE.match(body):
+                has_inline_return = bool(re.search(r'\breturn\b', body, re.I))
+                has_inline_then_body = bool(re.search(r'\bthen\s+\S', body, re.I))
+                if not has_inline_return and not has_inline_then_body:
+                    stack.append(['if', 0])
+
+        indent_str = '    ' * level
+        if num_tok:
+            out[idx] = f'{num_tok} {indent_str}{body}'
+        else:
+            out[idx] = f'{indent_str}{body}'
+    return out
+
+
 def _split_math_aware_tokens(text: str) -> list[str]:
-    """Split text on whitespace while keeping inline $...$ LaTeX segments intact."""
+    """Split text on whitespace outside $...$ segments, keeping glued prefixes/suffixes attached."""
     tokens: list[str] = []
+    cur = ''
     for part in re.split(r'(\$[^$\n]+?\$)', text):
         if not part:
             continue
         if len(part) >= 3 and part.startswith('$') and part.endswith('$'):
-            tokens.append(part)
+            cur += part
         else:
-            tokens.extend(part.split())
+            for pc in re.split(r'(\s+)', part):
+                if not pc:
+                    continue
+                if pc.isspace():
+                    if cur:
+                        tokens.append(cur)
+                        cur = ''
+                else:
+                    cur += pc
+    if cur:
+        tokens.append(cur)
     return tokens
 
 
@@ -175,6 +308,7 @@ def wrap_words_for_width(text: str, avail_w: float, size: float, char_factor: fl
     """Wrap text onto whole-word lines fitting avail_w without ever splitting a word or $...$ math."""
     if not text:
         return []
+    text = text.replace('\t', '    ')
     leading = len(text) - len(text.lstrip(' '))
     indent_prefix = text[:leading]
     words = _split_math_aware_tokens(text.lstrip(' '))

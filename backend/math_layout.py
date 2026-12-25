@@ -57,6 +57,8 @@ def _char_advance(ch: str, size: float) -> float:
         return size * 0.78
     if ch in 'Δ∇Ω':
         return size * 0.68
+    if ch in 'μ':
+        return size * 0.60
     if ch in 'mwMW∑∏ℝℤℕℚℂ':
         return size * 0.72
     if ch in '∫∬∭∮':
@@ -296,6 +298,32 @@ def _shift_box(box: _Box, dx: float, dy: float) -> list[dict]:
     return out
 
 
+def _node_edge_text(node, side: str = 'left') -> str:
+    kind = node[0]
+    if kind in ('sym', 'func', 'textnode', 'text'):
+        txt = node[1]
+        if not txt:
+            return ''
+        return txt[0] if side == 'left' else txt[-1]
+    if kind == 'delim':
+        ld, inner, rd = node[1], node[2], node[3]
+        if side == 'left':
+            return ld if ld != '.' else _node_edge_text(inner, 'left')
+        return rd if rd != '.' else _node_edge_text(inner, 'right')
+    if kind == 'script':
+        _, base_n, sub_n, sup_n = node
+        if side == 'left':
+            return _node_edge_text(base_n, 'left')
+        tail = sub_n if sub_n is not None else sup_n
+        return _node_edge_text(tail, 'right') if tail is not None else _node_edge_text(base_n, 'right')
+    if kind == 'seq':
+        items = node[1]
+        if not items:
+            return ''
+        return _node_edge_text(items[0] if side == 'left' else items[-1], side)
+    return ''
+
+
 def _layout_node(node, size: float) -> _Box:
     kind = node[0]
     if kind == 'space':
@@ -340,7 +368,22 @@ def _layout_node(node, size: float) -> _Box:
         gap = size * 0.06
         for idx, b in enumerate(children):
             tokens.extend(_shift_box(b, cx, 0.0))
-            cx += b.w + (gap if idx < len(children) - 1 and b.w > 0 else 0.0)
+            if idx < len(children) - 1 and b.w > 0:
+                left_ch = _node_edge_text(merged[idx], 'right')
+                right_ch = _node_edge_text(merged[idx + 1], 'left')
+                if right_ch == '[' and left_ch and left_ch not in '([{' and left_ch not in BINARY_OPS:
+                    pair_gap = size * 0.22
+                elif right_ch in '({' and left_ch and left_ch not in '([{' and left_ch not in BINARY_OPS:
+                    pair_gap = size * 0.16
+                elif left_ch == '[' or right_ch == ']':
+                    pair_gap = size * 0.22
+                elif left_ch in '({' or right_ch in ')}':
+                    pair_gap = size * 0.12
+                else:
+                    pair_gap = gap
+                cx += b.w + pair_gap
+            else:
+                cx += b.w
             max_asc = max(max_asc, b.asc)
             max_desc = max(max_desc, b.desc)
         return _Box(cx, max_asc, max_desc, tokens)
@@ -471,11 +514,11 @@ def _layout_node(node, size: float) -> _Box:
         if ldelim != '.':
             dw = max(size * 0.30, total_h * 0.20)
             tokens.append({'text': ldelim, 'x': cx, 'y': -inner_b.asc, 'width': dw, 'height': total_h, 'rule': False})
-            cx += dw + size * 0.04
+            cx += dw + (size * 0.20 if ldelim == '[' else size * 0.11)
         tokens.extend(_shift_box(inner_b, cx, 0.0))
         cx += inner_b.w
         if rdelim != '.':
-            cx += size * 0.04
+            cx += (size * 0.20 if rdelim == ']' else size * 0.11)
             dw = max(size * 0.30, total_h * 0.20)
             tokens.append({'text': rdelim, 'x': cx, 'y': -inner_b.asc, 'width': dw, 'height': total_h, 'rule': False})
             cx += dw

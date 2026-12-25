@@ -21,8 +21,10 @@ from .layout import (
     diagram_bbox,
     extract_item_number,
     is_multiline_math,
+    normalize_pseudocode_indentation,
     plan_bands,
     slot_for_profile,
+    split_numbered_indent,
     table_column_widths,
     table_natural_width,
     tree_natural_size,
@@ -145,7 +147,10 @@ def split_word_punct_pieces(word, has_sym):
         lead.append(s[0])
         s = s[1:]
     trail = []
-    while len(s) > 1 and s[-1] in trail_set and has_sym(s[-1]):
+    while len(s) > 1 and (
+        (s[-1] in trail_set and has_sym(s[-1]))
+        or (s[-1] == '-' and s[-2].isalnum() and has_sym('-'))
+    ):
         trail.append(s[-1])
         s = s[:-1]
     trail.reverse()
@@ -304,6 +309,7 @@ class Builder:
         self.layout_style={**DEFAULT_LAYOUT_STYLE,**profile.get('layoutStyle',{})}
         self.block_seeds=block_seeds or {}
         self.anchor_style_idx=self.seed%1024
+        self.rng=random.Random(seed)
         self._prefetched_words={}
         self._token_var_cache={}
         self._token_var_idx={}
@@ -386,11 +392,11 @@ class Builder:
             ';': (0.20, 0.50, -0.42, 0.07, 0.05),
             "'": (0.16, 0.24, -0.80, 0.09, 0.09),
             '"': (0.32, 0.24, -0.84, 0.11, 0.14),
-            '(': (0.26, 0.72, -0.66, 0.06, 0.05),
-            ')': (0.26, 0.72, -0.66, 0.05, 0.06),
-            '[': (0.26, 0.72, -0.66, 0.06, 0.05),
-            ']': (0.26, 0.72, -0.66, 0.05, 0.06),
-            '-': (0.34, 0.16, -0.34, 0.06, 0.06),
+            '(': (0.26, 0.72, -0.66, 0.15, 0.09),
+            ')': (0.26, 0.72, -0.66, 0.09, 0.08),
+            '[': (0.26, 0.72, -0.66, 0.16, 0.19),
+            ']': (0.26, 0.72, -0.66, 0.16, 0.08),
+            '-': (0.26, 0.14, -0.31, 0.03, 0.03),
             '/': (0.30, 0.72, -0.68, 0.05, 0.05),
             '+': (0.42, 0.42, -0.48, 0.08, 0.08),
             '=': (0.44, 0.30, -0.42, 0.08, 0.08),
@@ -402,7 +408,12 @@ class Builder:
             '→': (0.56, 0.34, -0.44, 0.08, 0.08),
             '←': (0.56, 0.34, -0.44, 0.08, 0.08),
         }
-        wf, hf, dyf, gb, ga = table.get(ch, (0.24, 0.30, -0.25, 0.05, 0.05))
+        if ch in table:
+            wf, hf, dyf, gb, ga = table[ch]
+        elif ch in 'αβγδεζηθικλμνξπρστυφϕχψωΓΔΘΛΞΠΣΦΨΩ':
+            wf, hf, dyf, gb, ga = (0.54, 0.68, -0.52, 0.06, 0.10)
+        else:
+            wf, hf, dyf, gb, ga = (0.24, 0.30, -0.25, 0.05, 0.05)
         return size * wf, size * hf, size * dyf, size * gb, size * ga
 
     @staticmethod
@@ -1338,8 +1349,8 @@ class Builder:
                             if c_h<=0.4:
                                 continue
                             if c_h<0.90*med_cap_h or c_h>1.10*med_cap_h:
-                                tgt_h=0.25*c_h+0.75*med_cap_h
-                                sy_c=max(0.76,min(1.35,tgt_h/c_h))
+                                tgt_h=0.10*c_h+0.90*med_cap_h
+                                sy_c=max(0.72,min(1.65,tgt_h/c_h))
                                 sx_c=sy_c**0.50
                                 for idx_s in cl['indices']:
                                     positions[idx_s]=[(c_xmid+(px-c_xmid)*sx_c,c_maxy+(py-c_maxy)*sy_c) for px,py in positions[idx_s]]
@@ -1876,7 +1887,7 @@ class Builder:
             rem_w=max_width
             cur_bl=baseline_y if baseline_y is not None else (y+size*0.74)
             parts=re.split(r'(\$[^$\n]+?\$)',content)
-            for part in parts:
+            for p_i,part in enumerate(parts):
                 if not part:continue
                 if len(part)>=3 and part.startswith('$') and part.endswith('$'):
                     measured=measure_latex(part[1:-1],base_size=size*1.05)
@@ -1900,7 +1911,8 @@ class Builder:
                         top_y=cur_bl-mh*0.62 if mh>size*1.4 else (cur_bl-mh*0.76)
                         self._emit_math_tokens(measured['tokens'],x,top_y,sc,self.layout_style.get('overshoot',1.4)*self.style.get('variation',.65)*.4)
                     mw=measured['width']*sc
-                    adv=mw+size*0.10
+                    next_part=next((np_ for np_ in parts[p_i+1:] if np_),'')
+                    adv=mw+(size*0.03 if (next_part and next_part[0] in '-,.!?:;)]') else size*0.10)
                 elif part.strip():
                     lead_sp=len(part)-len(part.lstrip(' '))
                     trail_sp=len(part)-len(part.rstrip(' '))
@@ -2051,7 +2063,7 @@ class Builder:
         self._prefetch_luhman_words([block['text']])
         use_luhman=(self.personal_pen is not None and getattr(self.personal_pen,'is_luhman',False))
 
-        raw_paras=block['text'].split('\n')
+        raw_paras=normalize_pseudocode_indentation(block['text'].split('\n'))
         active_num=getattr(self,'_active_item_num',None)
         if active_num is None:
             for rp in raw_paras:
@@ -2092,59 +2104,127 @@ class Builder:
                 and '\u0304' not in paragraph
                 and all(c in CHARS or self._has_prose_sym(c) for c in paragraph)
             )
+            lead_ws,num_tok,post_sp,num_body=split_numbered_indent(paragraph)
             if can_measure:
-                indent=len(paragraph)-len(paragraph.lstrip(' '))
-                indent_w=indent*size*.55
-                words=[w for w in paragraph.lstrip(' ').split(' ') if w]
-                if not words:
-                    continue
-                prepared=[self._prepare_luhman_word(w,size,row_sp,allow_tilt,variation) for w in words]
-                packed=[]
-                cur_items,cur_gaps,cur_w=[],[],indent_w
-                for item in prepared:
-                    w_px=item[4]
-                    if not cur_items:
-                        cur_items.append(item)
-                        cur_w+=w_px
-                    else:
-                        gap=size*(.66+self.rng.uniform(-.04,.05)*variation)
-                        if cur_w+gap+w_px<=line_avail_w:
-                            cur_gaps.append(gap)
+                if num_tok is not None:
+                    lead_w=len(lead_ws)*size*.55
+                    num_item=self._prepare_luhman_word(num_tok,size,row_sp,allow_tilt,variation)
+                    num_col_w=max(size*1.15,num_item[4]+size*0.50)
+                    extra_indent_w=max(0.0,min(max(0.0,line_avail_w-80.0-lead_w-num_col_w),(post_sp-1)*size*0.48))
+                    body_off=lead_w+num_col_w+extra_indent_w
+                    body_avail_w=max(40.0,line_avail_w-body_off)
+                    words=[w for w in num_body.split(' ') if w]
+                    if not words:
+                        continue
+                    prepared=[self._prepare_luhman_word(w,size,row_sp,allow_tilt,variation) for w in words]
+                    packed=[]
+                    cur_items,cur_gaps,cur_w=[],[],0.0
+                    for item in prepared:
+                        w_px=item[4]
+                        if not cur_items:
                             cur_items.append(item)
-                            cur_w+=gap+w_px
-                        else:
-                            packed.append((cur_items,cur_gaps,len(packed)==0))
-                            cur_items=[item]
-                            cur_gaps=[]
                             cur_w=w_px
-                if cur_items:
-                    packed.append((cur_items,cur_gaps,len(packed)==0))
-                for l_i,(w_items,w_gaps,is_first) in enumerate(packed):
-                    self.check()
-                    is_last_line=(is_last_para and l_i==len(packed)-1)
-                    step=heading_end_step if (is_heading and is_last_line) else spacing
-                    self.ensure_space(step if not is_heading else spacing)
-                    dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
-                    dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
-                    lead_off=indent_w if is_first else 0.0
-                    start_x=max(24.0,base_x+dx+lead_off)
-                    target_bl=self.y if is_lined else (self.y-size*.15+dy)
-                    self._emit_luhman_line(w_items,w_gaps,start_x,target_bl,size,max(40.0,avail_w-dx-lead_off))
-                    self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+                        else:
+                            gap=size*(.66+self.rng.uniform(-.04,.05)*variation)
+                            if cur_w+gap+w_px<=body_avail_w:
+                                cur_gaps.append(gap)
+                                cur_items.append(item)
+                                cur_w+=gap+w_px
+                            else:
+                                packed.append((cur_items,cur_gaps,len(packed)==0))
+                                cur_items=[item]
+                                cur_gaps=[]
+                                cur_w=w_px
+                    if cur_items:
+                        packed.append((cur_items,cur_gaps,len(packed)==0))
+                    for l_i,(w_items,w_gaps,is_first) in enumerate(packed):
+                        self.check()
+                        is_last_line=(is_last_para and l_i==len(packed)-1)
+                        step=heading_end_step if (is_heading and is_last_line) else spacing
+                        self.ensure_space(step if not is_heading else spacing)
+                        dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                        dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                        target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                        if is_first:
+                            self._emit_luhman_line([num_item],[],max(24.0,base_x+dx+lead_w),target_bl,size,max(40.0,num_col_w))
+                        start_x=max(24.0,base_x+dx+body_off)
+                        self._emit_luhman_line(w_items,w_gaps,start_x,target_bl,size,max(40.0,avail_w-dx-body_off))
+                        self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+                else:
+                    indent=len(lead_ws)
+                    indent_w=indent*size*.55
+                    words=[w for w in paragraph.lstrip(' ').split(' ') if w]
+                    if not words:
+                        continue
+                    prepared=[self._prepare_luhman_word(w,size,row_sp,allow_tilt,variation) for w in words]
+                    packed=[]
+                    cur_items,cur_gaps,cur_w=[],[],indent_w
+                    for item in prepared:
+                        w_px=item[4]
+                        if not cur_items:
+                            cur_items.append(item)
+                            cur_w+=w_px
+                        else:
+                            gap=size*(.66+self.rng.uniform(-.04,.05)*variation)
+                            if cur_w+gap+w_px<=line_avail_w:
+                                cur_gaps.append(gap)
+                                cur_items.append(item)
+                                cur_w+=gap+w_px
+                            else:
+                                packed.append((cur_items,cur_gaps,len(packed)==0))
+                                cur_items=[item]
+                                cur_gaps=[]
+                                cur_w=indent_w+w_px
+                    if cur_items:
+                        packed.append((cur_items,cur_gaps,len(packed)==0))
+                    for l_i,(w_items,w_gaps,is_first) in enumerate(packed):
+                        self.check()
+                        is_last_line=(is_last_para and l_i==len(packed)-1)
+                        step=heading_end_step if (is_heading and is_last_line) else spacing
+                        self.ensure_space(step if not is_heading else spacing)
+                        dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                        dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                        lead_off=indent_w
+                        start_x=max(24.0,base_x+dx+lead_off)
+                        target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                        self._emit_luhman_line(w_items,w_gaps,start_x,target_bl,size,max(40.0,avail_w-dx-lead_off))
+                        self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
             else:
-                lines=wrap_words_for_width(paragraph,line_avail_w,size,char_factor=0.46)
-                for l_i,content in enumerate(lines):
-                    self.check()
-                    is_last_line=(is_last_para and l_i==len(lines)-1)
-                    step=heading_end_step if (is_heading and is_last_line) else spacing
-                    self.ensure_space(step if not is_heading else spacing)
-                    indent=len(content)-len(content.lstrip(' '))
-                    dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
-                    dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
-                    start_x=max(24.0,base_x+dx+indent*size*.55)
-                    target_bl=self.y if is_lined else (self.y-size*.15+dy)
-                    self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40.0,avail_w-dx-indent*size*.55),baseline_y=target_bl,row_spacing=row_sp)
-                    self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+                if num_tok is not None:
+                    lead_w=len(lead_ws)*size*.55
+                    num_est_w=max(size*1.15,len(num_tok)*size*0.58+size*0.50)
+                    extra_indent_w=max(0.0,min(max(0.0,line_avail_w-80.0-lead_w-num_est_w),(post_sp-1)*size*0.48))
+                    body_off=lead_w+num_est_w+extra_indent_w
+                    body_avail_w=max(40.0,line_avail_w-body_off)
+                    lines=wrap_words_for_width(num_body,body_avail_w,size,char_factor=0.46)
+                    for l_i,content in enumerate(lines):
+                        self.check()
+                        is_last_line=(is_last_para and l_i==len(lines)-1)
+                        step=heading_end_step if (is_heading and is_last_line) else spacing
+                        self.ensure_space(step if not is_heading else spacing)
+                        dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                        dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                        target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                        if l_i==0:
+                            self.write_run(num_tok,max(24.0,base_x+dx+lead_w),self.y-size+dy,size,max(40.0,num_est_w),baseline_y=target_bl,row_spacing=row_sp)
+                        start_x=max(24.0,base_x+dx+body_off)
+                        self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40.0,avail_w-dx-body_off),baseline_y=target_bl,row_spacing=row_sp)
+                        self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
+                else:
+                    indent_w=len(lead_ws)*size*.55
+                    lines=wrap_words_for_width(paragraph,line_avail_w,size,char_factor=0.46)
+                    for l_i,content in enumerate(lines):
+                        self.check()
+                        is_last_line=(is_last_para and l_i==len(lines)-1)
+                        step=heading_end_step if (is_heading and is_last_line) else spacing
+                        self.ensure_space(step if not is_heading else spacing)
+                        line_indent=max(indent_w,(len(content)-len(content.lstrip(' ')))*size*.55)
+                        dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
+                        dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
+                        start_x=max(24.0,base_x+dx+line_indent)
+                        target_bl=self.y if is_lined else (self.y-size*.15+dy)
+                        self.write_run(content.lstrip(' '),start_x,self.y-size+dy,size,max(40.0,avail_w-dx-line_indent),baseline_y=target_bl,row_spacing=row_sp)
+                        self.y+=step+(self.rng.uniform(-line_jit*.35,line_jit*.35) if line_jit else 0.0)
 
     def equation(self,block,slot=None):
         slot=slot or LayoutSlot(0,52.0,690.0)
@@ -2622,17 +2702,23 @@ class Builder:
                         ly_top=row_y+6.0+l_idx*(text_size*1.32)
                         self.write_run(line_text,cx,ly_top,text_size,avail_c,baseline_y=ly_top+text_size*0.76)
 
-        def draw_h_rule(y_pos,double=False):
-            self.emit(marks.line((left_x,y_pos),(left_x+table_w,y_pos)),0,0,pin=False,overshoot=overshoot)
-            if double:
-                self.emit(marks.line((left_x+1.0,y_pos+3.0),(left_x-1.0+table_w,y_pos+2.5)),0,0,pin=False,overshoot=overshoot*.6)
+        var=self.style.get('variation',.65)
+        base_w=self.style.get('width',1.15)
+        rule_bounds=(6.0,788.0,6.0,1117.0)
+
+        def draw_h_rule(y_pos):
+            path=marks.sketchy_table_line((left_x,y_pos),(left_x+table_w,y_pos),self.rng,variation=var,overshoot=overshoot,bounds=rule_bounds)
+            self.emit(path,0,0,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.88,1.12),pressure_variation=2.0)
 
         def draw_v_rules(y_top,y_bot,include_outer):
             indices=range(col_count+1) if include_outer else range(1,col_count)
             for idx in indices:
                 vx=left_x+table_w if idx==col_count else col_xs[idx]
-                vx+=self.rng.uniform(-1.0,1.0)
-                self.emit(marks.line((vx,y_top),(vx,y_bot)),0,0,pin=False,overshoot=overshoot)
+                vx+=self.rng.uniform(-1.5,1.5)
+                y0_j=self.rng.uniform(-2.0,2.0)
+                y1_j=self.rng.uniform(-2.0,2.0)
+                path=marks.sketchy_table_line((vx,y_top+y0_j),(vx,y_bot+y1_j),self.rng,variation=var,overshoot=overshoot,bounds=rule_bounds)
+                self.emit(path,0,0,variation=False,pin=False,stroke_width=base_w*self.rng.uniform(0.88,1.12),pressure_variation=2.0)
 
         footer=block.get('footer') or []
         self._prefetch_luhman_words([c for r in ([headers] if headers else [])+rows+([footer] if footer else []) for c in r if c])
@@ -2648,8 +2734,8 @@ class Builder:
         if header_measured:
             draw_row_text(header_measured[0],self.y)
             self.y+=header_measured[1]
-            draw_h_rule(self.y,double=(borders in ('open','minimal')))
-            if borders in ('open','minimal'):self.y+=7.0
+            draw_h_rule(self.y)
+            if borders in ('open','minimal'):self.y+=4.0
 
         for r_idx,row in enumerate(rows):
             self.check()
@@ -2664,8 +2750,8 @@ class Builder:
                 if header_measured:
                     draw_row_text(header_measured[0],self.y)
                     self.y+=header_measured[1]
-                    draw_h_rule(self.y,double=(borders in ('open','minimal')))
-                    if borders in ('open','minimal'):self.y+=7.0
+                    draw_h_rule(self.y)
+                    if borders in ('open','minimal'):self.y+=4.0
             draw_row_text(wrapped,self.y)
             self.y+=row_h
             if borders in ('full','horizontal') and (r_idx<len(rows)-1 or borders=='full'):
