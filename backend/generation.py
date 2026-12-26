@@ -32,7 +32,7 @@ from .layout import (
     wrap_words_for_width,
 )
 from .neural import CHARS, EngineUnavailable, NeuralPen
-from .ocr_verifier import _cluster_min_dist2, _clusters_touch, is_all_caps_word
+from .ocr_verifier import _cluster_min_dist2, _clusters_touch, _weighted_desc_xs, is_all_caps_word
 from .personal_pen import PersonalStrokePen, has_personal_checkpoint, personal_checkpoint_path
 from .plots import plot_segments
 from .references import DEFAULT_DYNAMICS, DEFAULT_LAYOUT_STYLE, image_lines
@@ -407,17 +407,17 @@ class Builder:
             ')': (0.26, 0.72, -0.66, 0.09, 0.08),
             '[': (0.26, 0.72, -0.66, 0.16, 0.19),
             ']': (0.26, 0.72, -0.66, 0.16, 0.08),
-            '-': (0.26, 0.14, -0.31, 0.03, 0.03),
-            '/': (0.30, 0.72, -0.68, 0.05, 0.05),
-            '+': (0.42, 0.42, -0.48, 0.08, 0.08),
-            '=': (0.44, 0.30, -0.42, 0.08, 0.08),
-            '<': (0.38, 0.44, -0.48, 0.08, 0.08),
-            '>': (0.38, 0.44, -0.48, 0.08, 0.08),
-            '≤': (0.42, 0.48, -0.50, 0.08, 0.08),
-            '≥': (0.42, 0.48, -0.50, 0.08, 0.08),
-            '≠': (0.44, 0.44, -0.48, 0.08, 0.08),
-            '→': (0.56, 0.34, -0.44, 0.08, 0.08),
-            '←': (0.56, 0.34, -0.44, 0.08, 0.08),
+            '-': (0.28, 0.14, -0.31, 0.16, 0.16),
+            '/': (0.30, 0.72, -0.68, 0.11, 0.11),
+            '+': (0.42, 0.42, -0.48, 0.13, 0.13),
+            '=': (0.44, 0.30, -0.42, 0.13, 0.13),
+            '<': (0.38, 0.44, -0.48, 0.13, 0.13),
+            '>': (0.38, 0.44, -0.48, 0.13, 0.13),
+            '≤': (0.42, 0.48, -0.50, 0.13, 0.13),
+            '≥': (0.42, 0.48, -0.50, 0.13, 0.13),
+            '≠': (0.44, 0.44, -0.48, 0.13, 0.13),
+            '→': (0.56, 0.34, -0.44, 0.13, 0.13),
+            '←': (0.56, 0.34, -0.44, 0.13, 0.13),
         }
         if ch in table:
             wf, hf, dyf, gb, ga = table[ch]
@@ -717,7 +717,7 @@ class Builder:
                     for idx_s,(s,is_aux) in enumerate(zip(stroke_meta,is_aux_list))
                     if not is_aux and idx_s not in protected_desc
                     and abs(((s['xmid']-minx)/max(span_x,1.0))-du)<=desc_tol
-                    and s['maxy']>med_bottom+0.14*core_h
+                    and s['maxy']>med_bottom+0.10*core_h
                 ]
                 if not cands_d:
                     continue
@@ -1150,7 +1150,7 @@ class Builder:
                         positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,cl_shift)]
 
         # Pass 2e: Anti-crush letter clearance & floating-bar pull-down for multi-letter words & all-caps
-        if is_single_word and not is_numeric and (is_all_caps or (not is_short_sym and len(content)>=3)) and len(positions)>=2:
+        if is_single_word and not is_numeric and (is_all_caps or (not is_short_sym and len(content)>=3) or ('j' in content and len(content)>=2)) and len(positions)>=2:
             pts_w=[p for st in positions for p in st]
             ys_w=sorted(p[1] for p in pts_w)
             core_w=max(1.0,ys_w[int(.85*(len(ys_w)-1))]-ys_w[int(.15*(len(ys_w)-1))])
@@ -1251,6 +1251,16 @@ class Builder:
                                 positions[m['idx']]=[(x0_b+(px-x0_b)*sx_b,py) for px,py in positions[m['idx']]]
                                 m['maxx']=max_right
                                 m['w']=max_right-x0_b
+                        elif (not has_tf_pair and match_kind=='cross' and ref_x is not None and m['w']>0.72*core_w):
+                            lo_b=max(m['minx'],ref_x-0.36*core_w)
+                            hi_b=min(m['maxx'],ref_x+0.36*core_w)
+                            if hi_b>lo_b+0.08*core_w and (m['maxx']-m['minx'])>1e-6:
+                                sx_b=(hi_b-lo_b)/(m['maxx']-m['minx'])
+                                positions[m['idx']]=[(lo_b+(px-m['minx'])*sx_b,py) for px,py in positions[m['idx']]]
+                                m['minx']=lo_b
+                                m['maxx']=hi_b
+                                m['w']=hi_b-lo_b
+                                m['xmid']=0.5*(lo_b+hi_b)
                         elif (has_tf_char and match_kind=='fallback' and m['w']>=0.16*core_w
                               and (host['body_maxy']-host['body_miny'])>=0.55*core_w):
                             host_body_w=max(0.05,max(p[0] for idx_s in host['indices'] for p in positions[idx_s])
@@ -1265,7 +1275,21 @@ class Builder:
                                         positions[m['idx']]=[(px+dx_rec,py) for px,py in positions[m['idx']]]
                                         m['minx']+=dx_rec; m['maxx']+=dx_rec; m['xmid']+=dx_rec
                     else:
-                        host=min(w_cl,key=lambda cl:abs(0.5*(cl['minx']+cl['maxx'])-m['xmid']))
+                        if m['h']<0.28*core_w and m['w']<0.30*core_w:
+                            def _upper_stem_x(cl):
+                                up_xs=[]
+                                for idx_s in cl['indices']:
+                                    st=positions[idx_s]
+                                    sys_s=[p[1] for p in st]
+                                    sh=max(sys_s)-min(sys_s)
+                                    if sh<0.32*core_w:
+                                        continue
+                                    y_cut=min(sys_s)+0.35*sh
+                                    up_xs.extend(p[0] for p in st if p[1]<=y_cut)
+                                return statistics.mean(up_xs) if up_xs else 0.5*(cl['minx']+cl['maxx'])
+                            host=min(w_cl,key=lambda cl:abs(_upper_stem_x(cl)-m['xmid']))
+                        else:
+                            host=min(w_cl,key=lambda cl:abs(0.5*(cl['minx']+cl['maxx'])-m['xmid']))
                     if (m['h']<0.24*core_w and m['w']>=0.22*core_w
                             and m['w']>1.8*max(m['h'],0.02)
                             and m['maxy']<host['body_miny']-0.16*core_w):
@@ -1345,6 +1369,20 @@ class Builder:
                     c_minx=min(p[0] for p in c_pts); c_maxx=max(p[0] for p in c_pts)
                     c_miny=min(p[1] for p in c_pts); c_maxy=max(p[1] for p in c_pts)
                     return c_minx,c_maxx,c_miny,c_maxy,max(0.0,c_maxy-c_miny),0.5*(c_minx+c_maxx)
+                def _cl_body_box(cl):
+                    body_idxs=[
+                        idx_s for idx_s in cl['indices']
+                        if not (
+                            (max(p[1] for p in positions[idx_s])-min(p[1] for p in positions[idx_s]))<0.28*core_w
+                            and (max(p[0] for p in positions[idx_s])-min(p[0] for p in positions[idx_s]))<0.30*core_w
+                        )
+                    ] or cl['indices']
+                    c_pts=[p for idx_s in body_idxs for p in positions[idx_s]]
+                    if not c_pts:
+                        return 0.0,0.0,0.0,0.0,0.0,0.0
+                    c_minx=min(p[0] for p in c_pts); c_maxx=max(p[0] for p in c_pts)
+                    c_miny=min(p[1] for p in c_pts); c_maxy=max(p[1] for p in c_pts)
+                    return c_minx,c_maxx,c_miny,c_maxy,max(0.0,c_maxy-c_miny),0.5*(c_minx+c_maxx)
                 non_cap_w=w_cl[1:] if content[0].isupper() else w_cl
                 body_chars_w=content[1:] if content[0].isupper() else content
                 n_tall_c=sum(1 for c in body_chars_w if c.isupper() or c in 'bdfhkltgjpqy')
@@ -1352,12 +1390,14 @@ class Builder:
                 med_xh_cap=None
                 med_bot_cap=None
                 if n_low_c>=2 and len(non_cap_w)>=3:
-                    measured_w=[(cl,_cl_box(cl)) for cl in non_cap_w]
+                    measured_w=[(cl,_cl_body_box(cl)) for cl in non_cap_w]
                     by_h_w=sorted(measured_w,key=lambda item:item[1][4])
                     k_tall=min(len(by_h_w)-2,round(len(by_h_w)*n_tall_c/max(1,n_low_c+n_tall_c)))
                     body_pair=by_h_w[:len(by_h_w)-k_tall] if k_tall>0 else by_h_w
                     tall_pair=by_h_w[len(by_h_w)-k_tall:] if k_tall>0 else []
                     med_xh=statistics.median(b[4] for _,b in body_pair)
+                    med_bot_pre=statistics.median(b[3] for _,b in body_pair) if body_pair else 0.0
+                    has_desc_w=any(c in 'gjpqy' for c in body_chars_w)
                     if med_xh>0.5:
                         med_xh_cap=med_xh
                         for cl,(c_minx,c_maxx,c_miny,c_maxy,c_h,c_xmid) in body_pair:
@@ -1365,6 +1405,8 @@ class Builder:
                                 continue
                             # Never stretch small internal punctuation (commas, apostrophes) into dotless 'i's.
                             if c_h<0.42*med_xh and (c_maxx-c_minx)<0.35*med_xh:
+                                continue
+                            if has_desc_w and c_maxy>med_bot_pre+0.14*med_xh:
                                 continue
                             if c_h<0.87*med_xh:
                                 tgt_h=c_h+0.65*(0.89*med_xh-c_h)
@@ -1378,7 +1420,7 @@ class Builder:
                                 positions[idx_s]=[(c_xmid+(px-c_xmid)*sx_b,c_maxy+(py-c_maxy)*sy_b) for px,py in positions[idx_s]]
                             nb=_cl_box(cl)
                             cl['minx'],cl['maxx'],cl['body_miny'],cl['body_maxy'],cl['w']=nb[0],nb[1],nb[2],nb[3],max(0.05,nb[1]-nb[0])
-                        body_pair=[(cl,_cl_box(cl)) for cl,_ in body_pair]
+                        body_pair=[(cl,_cl_body_box(cl)) for cl,_ in body_pair]
                         med_bot_w=statistics.median(b[3] for _,b in body_pair)
                         med_xtop_w=statistics.median(b[2] for _,b in body_pair)
                         med_xh_w=max(0.5,med_bot_w-med_xtop_w)
@@ -1387,7 +1429,7 @@ class Builder:
                         # Deadband-preserving per-cluster baseline alignment (protects only n_desc true descenders + capital 'J').
                         is_cap_j=(content[0]=='J' and bool(w_cl))
                         n_desc_cl=sum(1 for c in (content[1:] if is_cap_j else content) if c in 'gjpqy')
-                        all_cl_b=[(cl,_cl_box(cl)) for cl in w_cl]
+                        all_cl_b=[(cl,_cl_body_box(cl)) for cl in w_cl]
                         desc_cl_ids=set()
                         if is_cap_j:
                             desc_cl_ids.add(id(w_cl[0]))
@@ -1395,7 +1437,7 @@ class Builder:
                         if n_desc_cl>0 and len(cand_cl_b)>n_desc_cl:
                             deep_sorted=sorted(cand_cl_b,key=lambda item:item[1][3],reverse=True)
                             for d_cl,d_b in deep_sorted[:n_desc_cl]:
-                                if d_b[3]>med_bot_w+0.12*core_w:
+                                if d_b[3]>med_bot_w+0.12*med_xh_w:
                                     desc_cl_ids.add(id(d_cl))
                         for cl,(_,_,c_miny,c_maxy,c_h,_) in all_cl_b:
                             if id(cl) in desc_cl_ids:
@@ -1465,10 +1507,30 @@ class Builder:
                                     positions[idx_s]=[(px,py+dy_c) for px,py in positions[idx_s]]
                                 cl['body_miny']+=dy_c
                                 cl['body_maxy']+=dy_c
+                        alphas_cap_al=[c for c in content if c.isalpha()]
+                        if len(w_cl)==len(alphas_cap_al):
+                            for ch_c,cl in zip(alphas_cap_al,w_cl):
+                                c_minx,c_maxx,_,_,c_h,c_xmid=_cl_box(cl)
+                                c_w=c_maxx-c_minx
+                                max_asp_c=1.08 if ch_c in 'MW' else (0.96 if ch_c in 'AGOQTXZ' else 0.88)
+                                if c_h>0.4 and c_w/c_h>max_asp_c:
+                                    sx_w=max(0.74,(max_asp_c*c_h)/c_w)
+                                    for idx_s in cl['indices']:
+                                        positions[idx_s]=[(c_xmid+(px-c_xmid)*sx_w,py) for px,py in positions[idx_s]]
+                                    nb=_cl_box(cl)
+                                    cl['minx'],cl['maxx'],cl['w']=nb[0],nb[1],max(0.05,nb[1]-nb[0])
                 # Soft capital-height guard: run after body x-height harmonization so Q/caps scale cleanly vs true x-height
+                drop_dot_idxs=set()
                 if content[0].isupper() and any(c in 'acemnorsuvwxz' for c in content[1:]) and len(w_cl)>=2:
                     cap_cl=w_cl[0]
-                    cap_pts=[p for idx_s in cap_cl['indices'] for p in positions[idx_s]]
+                    cap_body_idxs=[
+                        idx_s for idx_s in cap_cl['indices']
+                        if not (
+                            (max(p[1] for p in positions[idx_s])-min(p[1] for p in positions[idx_s]))<0.28*core_w
+                            and (max(p[0] for p in positions[idx_s])-min(p[0] for p in positions[idx_s]))<0.30*core_w
+                        )
+                    ] or cap_cl['indices']
+                    cap_pts=[p for idx_s in cap_body_idxs for p in positions[idx_s]]
                     cap_miny=min(p[1] for p in cap_pts)
                     cap_maxy=max(p[1] for p in cap_pts)
                     cap_h=max(0.5,cap_maxy-cap_miny)
@@ -1496,7 +1558,7 @@ class Builder:
                         if cap_maxy<j_base+0.36*low_xh:
                             dy_j=tgt_j_bot-cap_maxy
                             if cap_miny+dy_j<=j_base-1.38*low_xh:
-                                for idx_s in cap_cl['indices']:
+                                for idx_s in cap_body_idxs:
                                     positions[idx_s]=[(px,py+dy_j) for px,py in positions[idx_s]]
                                 cap_cl['body_miny']+=dy_j
                                 cap_cl['body_maxy']+=dy_j
@@ -1505,7 +1567,7 @@ class Builder:
                                 sy_j=min(1.55,(tgt_j_bot-top_j)/max(0.5,cap_h))
                                 sx_j=sy_j**0.55
                                 x0_c=cap_cl['minx']
-                                for idx_s in cap_cl['indices']:
+                                for idx_s in cap_body_idxs:
                                     positions[idx_s]=[(x0_c+(px-x0_c)*sx_j,top_j+(py-cap_miny)*sy_j) for px,py in positions[idx_s]]
                                 nb=_cl_box(cap_cl)
                                 cap_cl['minx'],cap_cl['maxx'],cap_cl['body_miny'],cap_cl['body_maxy'],cap_cl['w']=nb[0],nb[1],nb[2],nb[3],max(0.05,nb[1]-nb[0])
@@ -1513,7 +1575,7 @@ class Builder:
                         sy_cap=min(1.90,(1.82*low_xh)/cap_h)
                         sx_cap=sy_cap**0.72
                         x0_c=cap_cl['minx']
-                        for idx_s in cap_cl['indices']:
+                        for idx_s in cap_body_idxs:
                             positions[idx_s]=[(x0_c+(px-x0_c)*sx_cap,cap_maxy+(py-cap_maxy)*sy_cap) for px,py in positions[idx_s]]
                         cap_cl['maxx']=x0_c+cap_cl['w']*sx_cap
                         cap_cl['w']=max(0.05,cap_cl['maxx']-cap_cl['minx'])
@@ -1521,10 +1583,81 @@ class Builder:
                         sy_cap=max(0.68,(2.05*low_xh)/cap_h)
                         sx_cap=sy_cap**0.72
                         x0_c=cap_cl['minx']
-                        for idx_s in cap_cl['indices']:
+                        for idx_s in cap_body_idxs:
                             positions[idx_s]=[(x0_c+(px-x0_c)*sx_cap,cap_maxy+(py-cap_maxy)*sy_cap) for px,py in positions[idx_s]]
                         cap_cl['maxx']=x0_c+cap_cl['w']*sx_cap
                         cap_cl['w']=max(0.05,cap_cl['maxx']-cap_cl['minx'])
+                # Targeted lowercase 'j' dot dedup & natural elevated/randomized snap (matching Timothy's 'i')
+                if 'j' in content and len(w_cl)>=2:
+                    all_w_pts=[p for st in positions for p in st]
+                    w_minx_j=min(p[0] for p in all_w_pts)
+                    w_span_j=max(0.5,max(p[0] for p in all_w_pts)-w_minx_j)
+                    all_word_dots=[
+                        i_d for i_d,st_d in enumerate(positions)
+                        if (max(p[1] for p in st_d)-min(p[1] for p in st_d))<0.28*core_w
+                        and (max(p[0] for p in st_d)-min(p[0] for p in st_d))<0.30*core_w
+                    ]
+                    max_expected_dots=sum(1 for c in content if c in 'ij.:;!?')
+                    med_bot_j=med_bot_cap if med_bot_cap is not None else statistics.median(cl['body_maxy'] for cl in w_cl)
+                    j_used=set()
+                    for ju in _weighted_desc_xs(content,'j'):
+                        cands_jcl=[
+                            cl for cl in w_cl
+                            if id(cl) not in j_used
+                            and (cl['body_maxy']-cl['body_miny'])>=0.55*core_w
+                        ]
+                        desc_jcl=[cl for cl in cands_jcl if cl['body_maxy']>med_bot_j+0.14*core_w]
+                        pool_jcl=desc_jcl or cands_jcl
+                        if not pool_jcl:
+                            continue
+                        jcl=min(
+                            pool_jcl,
+                            key=lambda cl:abs(((0.5*(cl['minx']+cl['maxx'])-w_minx_j)/w_span_j)-ju),
+                        )
+                        j_used.add(id(jcl))
+                        dot_idxs_j=[
+                            idx_s for idx_s in jcl['indices']
+                            if (max(p[1] for p in positions[idx_s])-min(p[1] for p in positions[idx_s]))<0.28*core_w
+                            and (max(p[0] for p in positions[idx_s])-min(p[0] for p in positions[idx_s]))<0.30*core_w
+                        ]
+                        stem_idxs_j=[idx_s for idx_s in jcl['indices'] if idx_s not in dot_idxs_j]
+                        if not stem_idxs_j or not dot_idxs_j:
+                            continue
+                        main_j=max(stem_idxs_j,key=lambda i:max(p[1] for p in positions[i])-min(p[1] for p in positions[i]))
+                        stem_pts_j=positions[main_j]
+                        s_miny_j=min(p[1] for p in stem_pts_j)
+                        s_maxy_j=max(p[1] for p in stem_pts_j)
+                        s_h_j=max(0.4,s_maxy_j-s_miny_j)
+                        top_xs_j=[p[0] for p in stem_pts_j if p[1]<=s_miny_j+0.25*s_h_j]
+                        stem_top_x_j=statistics.mean(top_xs_j) if top_xs_j else statistics.mean(p[0] for p in stem_pts_j)
+                        xh_j=med_xh_cap if (med_xh_cap is not None and med_xh_cap>0.5) else 0.52*s_h_j
+                        tgt_dot_y=s_miny_j-0.54*xh_j
+                        def _dot_dist(idx_d):
+                            pts_d=positions[idx_d]
+                            dx_d=0.5*(min(p[0] for p in pts_d)+max(p[0] for p in pts_d))-stem_top_x_j
+                            dy_d=0.5*(min(p[1] for p in pts_d)+max(p[1] for p in pts_d))-tgt_dot_y
+                            return dx_d*dx_d+dy_d*dy_d
+                        keep_d=min(dot_idxs_j,key=_dot_dist)
+                        if len(dot_idxs_j)>1 and (len(all_word_dots)-len(drop_dot_idxs))>max_expected_dots:
+                            for extra_d in dot_idxs_j:
+                                if extra_d!=keep_d and (len(all_word_dots)-len(drop_dot_idxs))>max_expected_dots:
+                                    drop_dot_idxs.add(extra_d)
+                            jcl['indices']=[i for i in jcl['indices'] if i not in drop_dot_idxs]
+                        d_pts=positions[keep_d]
+                        d_xmid=0.5*(min(p[0] for p in d_pts)+max(p[0] for p in d_pts))
+                        d_maxy=max(p[1] for p in d_pts)
+                        gap_j=s_miny_j-d_maxy
+                        dx_j=d_xmid-stem_top_x_j
+                        # Leave dots inside Timothy's natural 'i'-like band untouched; gently nudge only outliers
+                        if not (0.36*xh_j<=gap_j<=0.80*xh_j and abs(dx_j)<=0.24*xh_j):
+                            tgt_gap=self.rng.uniform(0.45,0.64)*xh_j
+                            tgt_x=stem_top_x_j+self.rng.uniform(-0.07,0.07)*xh_j
+                            dx_snap=0.80*(tgt_x-d_xmid) if abs(dx_j)>0.24*xh_j else 0.0
+                            dy_snap=(s_miny_j-tgt_gap-d_maxy) if (gap_j<0.36*xh_j or gap_j>0.80*xh_j) else 0.0
+                            if abs(dx_snap)>1e-4 or abs(dy_snap)>1e-4:
+                                positions[keep_d]=[(px+dx_snap,py+dy_snap) for px,py in d_pts]
+                                nb=_cl_box(jcl)
+                                jcl['minx'],jcl['maxx'],jcl['w']=nb[0],nb[1],max(0.05,nb[1]-nb[0])
                 # Deadband-preserving soft per-cluster slant damping (leaves |slant - target| <= 0.11 untouched)
                 t_slant_w=max(-0.08,min(0.08,-self.style.get('slant',0.0)))
                 for cl in w_cl:
@@ -1571,6 +1704,8 @@ class Builder:
                         prev_cl=curr_cl
                     if cum_wx>1e-6:
                         positions=[[(px+sh,py) for px,py in st] for st,sh in zip(positions,w_shift)]
+                if drop_dot_idxs:
+                    positions=[st for idx_s,st in enumerate(positions) if idx_s not in drop_dot_idxs]
 
         # 4. Consistent core-height scaling + soft ascender/descender guards + open X spacing
         points=[p for path in positions for p in path]
@@ -1690,7 +1825,7 @@ class Builder:
         if is_single_char:
             scale_x=scale_y
         elif is_all_caps:
-            scale_x=scale_y*1.16
+            scale_x=scale_y*1.04
             eff_chars=sum(0.55 if c=='I' else (1.28 if c in 'MW' else 1.12) for c in content)
             if raw_w>0.5 and eff_chars>0.5:
                 ideal_adv=eff_chars*height*0.48
@@ -1698,13 +1833,13 @@ class Builder:
                 lo_band,hi_band=0.88*ideal_adv,1.16*ideal_adv
                 if cur_adv<lo_band:
                     target_adv=cur_adv+0.72*(lo_band-cur_adv)
-                    scale_x=max(0.92*scale_y,min(1.38*scale_y,target_adv/raw_w))
+                    scale_x=max(0.92*scale_y,min(1.08*scale_y,target_adv/raw_w))
                 elif cur_adv>hi_band:
                     target_adv=cur_adv-0.70*(cur_adv-hi_band)
-                    scale_x=max(0.92*scale_y,min(1.38*scale_y,target_adv/raw_w))
-            min_adv=eff_chars*height*0.44
+                    scale_x=max(0.92*scale_y,min(1.08*scale_y,target_adv/raw_w))
+            min_adv=eff_chars*height*0.40
             if raw_w*scale_x<min_adv and raw_w>0.5:
-                scale_x=min(scale_y*1.38,min_adv/raw_w)
+                scale_x=min(scale_y*1.08,min_adv/raw_w)
         else:
             scale_x=scale_y*(1.16 if is_numeric else 1.12)
             eff_chars=sum(0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else 1.0) for c in content)

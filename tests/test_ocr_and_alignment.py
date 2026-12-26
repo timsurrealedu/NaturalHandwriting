@@ -2096,6 +2096,7 @@ class OcrAndAlignmentTests(unittest.TestCase):
         pen.stats = {'total': 0, 'r1_pass': 0, 'r2_pass': 0, 'r3_split_pass': 0, 'r4_pass': 0, 'fallback': []}
         pen.pin_to_device = lambda: None
         pen.release_device = lambda: None
+        pen._ensure_on_device = lambda: None
 
         batch_calls = []
 
@@ -2142,6 +2143,592 @@ class OcrAndAlignmentTests(unittest.TestCase):
         self.assertEqual(pen.stats['r2_pass'], 2)
         self.assertTrue(any('Batch R1:' in m for m in msgs))
         self.assertTrue(any('Batch R2:' in m for m in msgs))
+
+    def test_v23_cap_m_rejects_mu_and_uy(self):
+        from backend.ocr_verifier import _cap_glyph_m_penalty
+
+        # Clean upright 1-stroke and 2-stroke capital M
+        good_m1 = [[(0.0, 6.0), (0.0, 0.0), (2.2, 3.2), (4.4, 0.0), (4.4, 6.0)]]
+        good_m2 = [[(0.0, 6.0), (0.0, 0.0)], [(0.0, 0.0), (2.2, 3.0), (4.4, 0.0), (4.4, 6.0)]]
+        self.assertEqual(_cap_glyph_m_penalty(good_m1), 0.0)
+        self.assertEqual(_cap_glyph_m_penalty(good_m2), 0.0)
+
+        # Slanted Greek mu (empty top-left quadrant) and mislabeled u/y (empty bottom-left)
+        greek_mu = [[(0.0, 6.0), (2.0, 0.2), (2.6, 3.4), (4.8, 0.2), (4.8, 6.0)]]
+        mislabeled_u = [[(0.0, 0.0), (0.5, 3.2), (3.0, 3.2), (3.4, 0.0), (3.4, 6.0)]]
+        self.assertGreaterEqual(_cap_glyph_m_penalty(greek_mu), 1.8)
+        self.assertGreaterEqual(_cap_glyph_m_penalty(mislabeled_u), 1.8)
+
+        # Greek mu inside all-caps CLIMBING must be penalized by stroke_neatness_score
+        def _cap_rows(ch, use_mu=False):
+            if ch == 'C':
+                return _strokes_to_deltas([[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.4)]])
+            if ch == 'L':
+                return _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0), (3.0, 6.0)]])
+            if ch == 'I':
+                return _strokes_to_deltas([[(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)]])
+            if ch == 'M':
+                return _strokes_to_deltas(greek_mu if use_mu else good_m1)
+            if ch == 'B':
+                return _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (2.8, 1.4), (0.0, 3.0), (3.0, 4.5), (0.0, 6.0)]])
+            if ch == 'N':
+                return _strokes_to_deltas([[(0.0, 6.0), (0.0, 0.0), (3.2, 6.0), (3.2, 0.0)]])
+            if ch == 'G':
+                return _strokes_to_deltas([[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.0), (3.2, 3.2), (1.8, 3.2)]])
+            raise ValueError(ch)
+
+        good_cl = PersonalStrokePen._stitch_allcaps_letters([(c, _cap_rows(c, False)) for c in 'CLIMBING'], seed=1)
+        bad_cl = PersonalStrokePen._stitch_allcaps_letters([(c, _cap_rows(c, True)) for c in 'CLIMBING'], seed=1)
+        self.assertGreaterEqual(stroke_neatness_score(good_cl, 'CLIMBING'), -0.60)
+        self.assertLess(stroke_neatness_score(bad_cl, 'CLIMBING'), -1.5)
+
+    def test_v23_lower_m_and_nar_guards(self):
+        from unittest.mock import patch
+        import torch
+        from backend.ocr_verifier import WordVerifier, _lower_m_penalty
+
+        # Clean wide 2-arch 'm' (including high center valley like Timothy's V19 'm')
+        good_m = [[(0.0, 3.0), (0.0, 0.0), (1.6, 0.0), (1.8, 1.4), (2.0, 0.0), (3.6, 0.0), (3.6, 3.0)]]
+        # Narrow single-arch 'n' mislabeled as 'm'
+        bad_n = [[(0.0, 3.0), (0.0, 0.0), (1.8, 0.2), (1.9, 3.0)]]
+        # Split 'nn' with wide gap
+        split_nn = [
+            [(0.0, 3.0), (0.0, 0.0), (1.6, 0.2), (1.6, 3.0)],
+            [(2.9, 3.0), (2.9, 0.0), (4.5, 0.2), (4.5, 3.0)],
+        ]
+        self.assertEqual(_lower_m_penalty(good_m), 0.0)
+        self.assertGreaterEqual(_lower_m_penalty(bad_n), 1.6)
+        self.assertGreaterEqual(_lower_m_penalty(split_nn), 1.5)
+
+        # NAR must reject m->n ('junlah' for 'jumlah') and m->nn ('sebelunnnya' for 'sebelumnya' / 'sebelunnya')
+        class _DummyTok:
+            def __init__(self, preds):
+                self._preds = preds
+                self._i = 0
+
+            def decode(self, probs):
+                out = self._preds[self._i]
+                self._i += 1
+                confs = [torch.tensor([0.96] * len(p)) for p in out]
+                return out, confs
+
+        class _DummyInner:
+            decode_ar = True
+            refine_iters = 1
+
+        class _DummyModel:
+            def __init__(self):
+                self.model = _DummyInner()
+                self.tokenizer = None
+
+            def __call__(self, batch):
+                return torch.zeros((batch.shape[0], 4, 2))
+
+        rows_ok = _strokes_to_deltas([[(0.0, 0.0), (0.0, 4.0), (1.6, 4.0), (1.6, 0.0)]])
+        for tgt, nar_bad in [('jumlah', 'junlah'), ('sebelumnya', 'sebelunnya'), ('sebelumnya', 'sebelumnnya'), ('menjadi', 'meyadi')]:
+            # Wait: for 'sebelumnya' -> len+1 split 'm' -> 'nn' is 'sebelunnnya' (11 chars)
+            if nar_bad == 'sebelumnnya':
+                nar_bad = 'sebelunnnya'
+            v = object.__new__(WordVerifier)
+            v.torch = torch
+            v.device = 'cpu'
+            v.model = _DummyModel()
+            v.model.tokenizer = _DummyTok([[tgt], [nar_bad]])
+            res = v.verify_batch([rows_ok], tgt)[0]
+            self.assertFalse(res['passed'], f'Expected NAR rejection for {nar_bad!r} vs {tgt!r}')
+
+    def test_v23_lower_j_dot_penalty_context_and_alignment(self):
+        from types import SimpleNamespace
+        from backend.ocr_verifier import render_j_in_context
+
+        # Clean Uji (dot centered right above j stem top and i stem top)
+        clean_uji = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.2), (3.0, 5.2), (3.2, 0.0)],            # U
+            [(5.4, 2.5), (5.4, 7.6), (4.2, 8.2), (4.4, 6.2)],            # j stem
+            [(5.35, 1.1), (5.45, 1.3)],                                  # j dot
+            [(7.0, 2.6), (7.0, 5.2)],                                    # i stem
+            [(6.95, 1.2), (7.05, 1.4)],                                  # i dot
+        ])
+        self.assertGreaterEqual(stroke_neatness_score(clean_uji, 'Uji'), -0.85)
+        self.assertIsNotNone(render_j_in_context(_strokes_to_deltas([
+            [(1.4, 2.0), (1.4, 7.5), (0.2, 8.0), (0.3, 6.2)],
+            [(1.35, 0.6), (1.45, 0.8)],
+        ])))
+
+        # 3-dot Uji (extra low stray dot) must be rejected by neatness
+        three_dot_uji = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.2), (3.0, 5.2), (3.2, 0.0)],
+            [(5.4, 2.5), (5.4, 7.6), (4.2, 8.2), (4.4, 6.2)],
+            [(4.5, 0.2), (4.6, 0.4)],                                    # drifted high dot
+            [(6.1, 3.8), (6.2, 4.0)],                                    # low stray dot
+            [(7.0, 2.6), (7.0, 5.2)],
+            [(6.95, 1.2), (7.05, 1.4)],
+        ])
+        self.assertLess(stroke_neatness_score(three_dot_uji, 'Uji'), -1.5)
+
+        # Dotless y-like menjadi must be rejected
+        dotless_menjadi = _strokes_to_deltas([
+            [(0.0, 5.2), (0.0, 2.6), (1.4, 2.6), (1.5, 3.8), (1.6, 2.6), (3.0, 2.6), (3.0, 5.2)],  # m
+            [(3.8, 3.8), (5.0, 3.2), (3.9, 2.6), (3.9, 5.2), (5.1, 5.0)],                          # e
+            [(5.8, 5.2), (5.8, 2.6), (7.1, 2.6), (7.1, 5.2)],                                      # n
+            [(8.5, 2.6), (8.5, 7.6), (7.3, 8.2), (7.5, 6.2)],                                      # j (NO dot!)
+            [(10.6, 2.8), (9.4, 3.6), (9.6, 5.2), (10.7, 4.2), (10.8, 5.2)],                       # a
+            [(12.8, 2.8), (11.5, 3.6), (11.6, 5.2), (12.9, 4.4), (12.9, 0.2), (12.9, 5.2)],        # d
+            [(13.8, 2.6), (13.8, 5.2)],                                                            # i stem
+            [(13.75, 1.2), (13.85, 1.4)],                                                          # i dot
+        ])
+        self.assertLess(stroke_neatness_score(dotless_menjadi, 'menjadi'), -1.5)
+
+        # Builder._neural_aligned('Uji') must drop the stray 3rd dot and snap j's dot cleanly over j's stem
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignJ')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'text', 'text': 'Uji'}]})
+            b = Builder(store, profile, spec, seed=13)
+            b.rng = random.Random(13)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            b._run_pen = lambda content, seed, cb: three_dot_uji
+            out_uji, _, _ = b._neural_aligned('Uji', 18.0, row_spacing=28.0)
+            self.assertEqual(len(out_uji), 5)  # U, j stem, j dot, i stem, i dot (stray dot dropped)
+            j_stem = out_uji[1]
+            j_dot = out_uji[2]
+            j_miny = min(p[1] for p in j_stem)
+            j_h = max(p[1] for p in j_stem) - j_miny
+            top_xs = [p[0] for p in j_stem if p[1] <= j_miny + 0.25 * j_h]
+            stem_top_x = sum(top_xs) / len(top_xs)
+            dot_x = 0.5 * (min(p[0] for p in j_dot) + max(p[0] for p in j_dot))
+            dot_maxy = max(p[1] for p in j_dot)
+            self.assertLess(abs(dot_x - stem_top_x), 0.30 * j_h)
+            self.assertLess(dot_maxy, j_miny)
+
+    def test_v23_fast_mode_and_doubled_char_spelling_protection(self):
+        from unittest.mock import patch
+        from backend import ocr_verifier
+        from backend.personal_pen import PersonalStrokePen
+
+        pen = object.__new__(PersonalStrokePen)
+        pen.is_luhman = True
+        pen.device = 'cpu'
+        pen.fast_mode = True
+        pen.cfg_scale = 1.7
+        pen.styles = [None, None, None]
+        pen.steps_per_char = 16.5
+        pen._resident = True
+        pen.stats = {'total': 0, 'r1_pass': 0, 'r2_pass': 0, 'r3_split_pass': 0, 'r4_pass': 0, 'fallback': []}
+        pen.pin_to_device = lambda: None
+        pen.release_device = lambda: None
+        pen._ensure_on_device = lambda: None
+
+        # 1. Step budget bumps for doubled adjacent chars (diisi > dilsi)
+        self.assertGreater(PersonalStrokePen._word_step_length('diisi'), PersonalStrokePen._word_step_length('dilsi'))
+
+        # 2. fast_mode must reject a passing prose candidate with neatness < -1.35 and retry;
+        #    and for 'diisi', R3 splits at ('di', 'isi') first with wider seam gap and prefers verified stitch over 'disi'.
+        sample_log = []
+        stitch_gaps = []
+
+        def fake_sample(text, seeds, cfg_scale=None, steps_mult=1.0, cancel=None, progress=None, style_index=None):
+            sample_log.append((text, style_index))
+            tag = 1.0 if text == 'di' else (2.0 if text == 'isi' else (3.0 if text == 'diisi' else 4.0))
+            return [(np.zeros((4, 3), dtype=np.float32) + tag, 1.0, True) for _ in seeds]
+
+        def fake_stitch(left_rows, right_rows, gap=0.55, left_text='', right_text=''):
+            stitch_gaps.append((left_text, right_text, gap))
+            return np.zeros((4, 3), dtype=np.float32) + 9.0
+
+        def fake_verify(rows_list, target):
+            out = []
+            for r in rows_list:
+                tag = float(r[0, 0])
+                if target == 'menjadi':
+                    # R1 (style 0) has dotless neatness -2.5; R2 (style 1) is clean!
+                    is_clean = len(sample_log) >= 2
+                    out.append({
+                        'pred': 'menjadi', 'mean_conf': 0.96, 'min_conf': 0.85,
+                        'passed': True, 'exact_case': True, 'edit_sim': 1.0, 'nar_sim': 1.0,
+                        'neatness': -0.2 if is_clean else -2.5, 'clean_pass': is_clean,
+                    })
+                elif target == 'diisi' and tag == 3.0:
+                    # Raw 'diisi' collapses to 'disi'
+                    out.append({
+                        'pred': 'disi', 'mean_conf': 0.99, 'min_conf': 0.96,
+                        'passed': False, 'exact_case': False, 'edit_sim': 0.80, 'nar_sim': 0.80,
+                        'neatness': -0.3, 'clean_pass': False,
+                    })
+                elif target in ('di', 'isi'):
+                    out.append({
+                        'pred': target, 'mean_conf': 0.96, 'min_conf': 0.90,
+                        'passed': True, 'exact_case': True, 'edit_sim': 1.0, 'nar_sim': 1.0,
+                        'neatness': -0.1, 'clean_pass': True,
+                    })
+                elif target == 'diisi' and tag == 9.0:
+                    # Verified stitch reads as 'diisi' with neatness -0.4
+                    out.append({
+                        'pred': 'diisi', 'mean_conf': 0.92, 'min_conf': 0.80,
+                        'passed': False, 'exact_case': False, 'edit_sim': 1.0, 'nar_sim': 0.80,
+                        'neatness': -0.4, 'clean_pass': False,
+                    })
+                else:
+                    out.append({
+                        'pred': 'bad', 'mean_conf': 0.2, 'min_conf': 0.1,
+                        'passed': False, 'exact_case': False, 'edit_sim': 0.0, 'nar_sim': 0.0,
+                        'neatness': -0.5, 'clean_pass': False,
+                    })
+            return out
+
+        class FakeVerifier:
+            verify_batch = staticmethod(fake_verify)
+
+        pen._sample_batch = fake_sample
+        pen._stitch_subwords = fake_stitch
+        with (
+            patch.object(ocr_verifier, 'is_available', return_value=True),
+            patch.object(ocr_verifier, 'get_verifier', return_value=FakeVerifier),
+        ):
+            pen._write_luhman('menjadi', 10)
+            self.assertEqual(pen.stats['r2_pass'], 1)
+            sample_log.clear()
+            stitch_gaps.clear()
+            out_diisi = pen._write_luhman('diisi', 20)
+
+        self.assertEqual(stitch_gaps[0][:2], ('di', 'isi'))
+        self.assertGreaterEqual(stitch_gaps[0][2], 0.78)
+        self.assertEqual(float(out_diisi[0, 0]), 9.0)  # verified stitch preferred over raw 'disi'
+
+    def test_v23_systemic_cap_y_dot_count_and_r2_neatness_gate(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from backend import ocr_verifier
+        from backend.ocr_verifier import _cap_glyph_y_penalty
+        from backend.personal_pen import PersonalStrokePen
+
+        # 1. _cap_glyph_y_penalty: reject 1-stroke r-shaped Y and slash, accept clean 3-stroke print Y
+        good_y = [[(0.0, 0.0), (1.8, 3.0)], [(3.6, 0.0), (1.8, 3.0)], [(1.8, 3.0), (1.8, 6.2)]]
+        broken_r_y = [[(0.2, 6.2), (0.3, 0.2), (1.0, 2.5), (3.4, 0.4)]]
+        slash_y = [[(0.2, 6.2), (1.0, 3.0), (0.3, 0.0)]]
+        self.assertEqual(_cap_glyph_y_penalty(good_y), 0.0)
+        self.assertGreater(_cap_glyph_y_penalty(broken_r_y), 1.5)
+        self.assertGreater(_cap_glyph_y_penalty(slash_y), 1.5)
+
+        # Broken r-shaped Y inside all-caps DYNAMIC must be rejected by stroke_neatness_score
+        def _dyn_rows(use_bad_y):
+            return [
+                [(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (3.0, 1.8), (3.0, 4.2), (0.0, 6.0)],  # D
+                *(broken_r_y if use_bad_y else good_y),                                       # Y
+                [(0.0, 6.0), (0.0, 0.0), (3.2, 6.0), (3.2, 0.0)],                             # N
+                [(0.0, 6.0), (1.6, 0.0), (3.2, 6.0)], [(0.7, 3.6), (2.5, 3.6)],               # A
+                [(0.0, 6.0), (0.0, 0.0), (2.0, 3.2), (4.0, 0.0), (4.0, 6.0)],                 # M
+                [(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)], # I
+                [(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.4)],                 # C
+            ]
+
+        dyn_map = [('D', [[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (3.0, 1.8), (3.0, 4.2), (0.0, 6.0)]]),
+                   ('Y', good_y),
+                   ('N', [[(0.0, 6.0), (0.0, 0.0), (3.2, 6.0), (3.2, 0.0)]]),
+                   ('A', [[(0.0, 6.0), (1.6, 0.0), (3.2, 6.0)], [(0.7, 3.6), (2.5, 3.6)]]),
+                   ('M', [[(0.0, 6.0), (0.0, 0.0), (2.0, 3.2), (4.0, 0.0), (4.0, 6.0)]]),
+                   ('I', [[(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)]]),
+                   ('C', [[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.4)]])]
+        good_dyn = PersonalStrokePen._stitch_allcaps_letters([(c, _strokes_to_deltas(p)) for c, p in dyn_map], seed=1)
+        bad_map = [(c, broken_r_y if c == 'Y' else p) for c, p in dyn_map]
+        bad_dyn = PersonalStrokePen._stitch_allcaps_letters([(c, _strokes_to_deltas(p)) for c, p in bad_map], seed=1)
+        self.assertGreaterEqual(stroke_neatness_score(good_dyn, 'DYNAMIC'), -0.60)
+        self.assertLess(stroke_neatness_score(bad_dyn, 'DYNAMIC'), -1.5)
+
+        # 2. Total i+j dot count & elevated dot band: 1-dot Uji and touching j dot must be rejected
+        one_dot_uji = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.2), (3.0, 5.2), (3.2, 0.0)],            # U
+            [(5.4, 2.5), (5.4, 7.6), (4.2, 8.2), (4.4, 6.2)],            # j stem (no dot!)
+            [(7.0, 2.6), (7.0, 5.2)],                                    # i stem
+            [(6.95, 1.0), (7.05, 1.2)],                                  # i dot only
+        ])
+        touching_dot_uji = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.2), (3.0, 5.2), (3.2, 0.0)],
+            [(5.4, 2.5), (5.4, 7.6), (4.2, 8.2), (4.4, 6.2)],
+            [(5.35, 2.2), (5.45, 2.4)],                                  # touching/too-low j dot
+            [(7.0, 2.6), (7.0, 5.2)],
+            [(6.95, 1.0), (7.05, 1.2)],
+        ])
+        elevated_uji = _strokes_to_deltas([
+            [(0.0, 0.0), (0.0, 5.2), (3.0, 5.2), (3.2, 0.0)],
+            [(5.4, 2.5), (5.4, 7.6), (4.2, 8.2), (4.4, 6.2)],
+            [(5.35, 0.8), (5.45, 1.0)],                                  # elevated j dot (gap = 1.5 ~ 0.56*xh)
+            [(7.0, 2.6), (7.0, 5.2)],
+            [(6.95, 1.0), (7.05, 1.2)],
+        ])
+        self.assertLess(stroke_neatness_score(one_dot_uji, 'Uji'), -1.5)
+        self.assertLess(stroke_neatness_score(touching_dot_uji, 'Uji'), -1.5)
+        self.assertGreaterEqual(stroke_neatness_score(elevated_uji, 'Uji'), -0.85)
+
+        # 3. Builder._neural_aligned lifts too-close j dot into [0.42, 0.68]*xh and never deletes i's dot
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignDotElev')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'text', 'text': 'pengujian'}]})
+            b = Builder(store, profile, spec, seed=17)
+            b.rng = random.Random(17)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            peng_2dots = _strokes_to_deltas([
+                [(0.0, 2.6), (0.0, 7.8)], [(0.0, 2.7), (1.8, 3.8), (0.0, 5.2)],                   # p
+                [(2.6, 3.9), (4.0, 3.3), (2.7, 2.6), (2.7, 5.2), (4.1, 5.0)],                     # e
+                [(4.9, 5.2), (4.9, 2.6), (6.3, 2.6), (6.3, 5.2)],                                 # n
+                [(8.5, 2.6), (7.2, 3.4), (7.4, 5.2), (8.6, 4.0), (8.6, 7.8), (7.3, 8.2)],         # g
+                [(9.5, 2.6), (9.5, 5.2), (10.9, 5.2), (10.9, 2.6)],                               # u
+                [(12.5, 2.6), (12.5, 7.8), (11.3, 8.2), (11.5, 6.2)],                             # j stem (s_miny=2.6)
+                [(12.45, 2.2), (12.55, 2.35)],                                                    # j dot TOO CLOSE (gap=0.25)
+                [(13.8, 2.6), (13.8, 5.2)],                                                       # i stem
+                [(13.75, 1.0), (13.85, 1.2)],                                                     # i dot (must NOT be dropped!)
+                [(14.9, 5.2), (14.9, 2.6), (16.2, 2.6), (16.2, 5.2)],                             # n
+            ])
+            b._run_pen = lambda content, seed, cb: peng_2dots
+            out_p, _, _ = b._neural_aligned('pengujian', 18.0, row_spacing=28.0)
+            self.assertEqual(len(out_p), 11)  # p(2)+e+n+g+u+j_stem+j_dot+i_stem+i_dot+n (both dots preserved!)
+            j_stem, j_dot = out_p[6], out_p[7]
+            e_xh = max(p[1] for p in out_p[2]) - min(p[1] for p in out_p[2])
+            gap_after = min(p[1] for p in j_stem) - max(p[1] for p in j_dot)
+            self.assertGreaterEqual(gap_after / max(e_xh, 1.0), 0.36)
+            self.assertLessEqual(gap_after / max(e_xh, 1.0), 0.72)
+
+        # 4. personal_pen._write_luhman must NOT accept neatness < -1.35 in Round 2/2b and must continue to Round 3
+        pen = object.__new__(PersonalStrokePen)
+        pen.is_luhman = True
+        pen.device = 'cpu'
+        pen.fast_mode = True
+        pen.cfg_scale = 1.7
+        pen.styles = [None, None, None]
+        pen.steps_per_char = 16.5
+        pen._resident = True
+        pen.stats = {'total': 0, 'r1_pass': 0, 'r2_pass': 0, 'r3_split_pass': 0, 'r4_pass': 0, 'fallback': []}
+        pen.pin_to_device = lambda: None
+        pen.release_device = lambda: None
+        pen._ensure_on_device = lambda: None
+
+        def fake_sample2(text, seeds, cfg_scale=None, steps_mult=1.0, cancel=None, progress=None, style_index=None):
+            tag = 1.0 if text == 'pengujian' else 2.0
+            return [(np.zeros((4, 3), dtype=np.float32) + tag, 1.0, True) for _ in seeds]
+
+        def fake_verify2(rows_list, target):
+            out = []
+            for r in rows_list:
+                tag = float(r[0, 0])
+                if tag == 9.0:
+                    out.append({
+                        'pred': target, 'mean_conf': 0.96, 'min_conf': 0.88,
+                        'passed': True, 'exact_case': True, 'edit_sim': 1.0, 'nar_sim': 1.0,
+                        'neatness': -0.2, 'clean_pass': True,
+                    })
+                else:
+                    # Raw R1/R2/R2b passes OCR verbatim but has broken dot neatness -3.72!
+                    out.append({
+                        'pred': target, 'mean_conf': 0.95, 'min_conf': 0.85,
+                        'passed': True, 'exact_case': True, 'edit_sim': 1.0, 'nar_sim': 1.0,
+                        'neatness': -3.72, 'clean_pass': False,
+                    })
+            return out
+
+        class FakeVerifier2:
+            verify_batch = staticmethod(fake_verify2)
+
+        pen._sample_batch = fake_sample2
+        pen._stitch_subwords = lambda l, r, gap=0.55, left_text='', right_text='': np.zeros((4, 3), dtype=np.float32) + 9.0
+        with (
+            patch.object(ocr_verifier, 'is_available', return_value=True),
+            patch.object(ocr_verifier, 'get_verifier', return_value=FakeVerifier2),
+        ):
+            res_peng = pen._write_luhman('pengujian', 42)
+        self.assertEqual(pen.stats['r3_split_pass'], 1)
+        self.assertEqual(float(res_peng[0, 0]), 9.0)
+
+    def test_v23_cap_aspect_ratio_and_m_baseline_grounding(self):
+        from types import SimpleNamespace
+        from backend.ocr_verifier import _cap_glyph_abn_penalty, _cap_glyph_m_penalty, _cap_max_aspect
+        from backend.personal_pen import PersonalStrokePen
+
+        # 1. Verifier: reject fat A (1.45), fat M (1.40), floating-left-leg M, fat universal C (1.25); accept clean A (0.85) & M (0.95)
+        good_a = [[(0.0, 6.0), (2.55, 0.0), (5.10, 6.0)], [(1.2, 3.6), (3.9, 3.6)]]
+        fat_a_145 = [[(0.0, 6.0), (4.35, 0.0), (8.70, 6.0)], [(2.0, 3.6), (6.7, 3.6)]]
+        fat_a_130 = [[(0.0, 6.0), (3.90, 0.0), (7.80, 6.0)], [(1.8, 3.6), (6.0, 3.6)]]
+        good_m = [[(0.0, 6.0), (0.0, 0.0), (2.85, 3.2), (5.70, 0.0), (5.70, 6.0)]]
+        fat_m_140 = [[(0.0, 6.0), (0.0, 0.0), (4.20, 3.2), (8.40, 0.0), (8.40, 6.0)]]
+        float_m = [[(0.0, 4.5), (0.0, 0.0), (2.85, 3.0), (5.70, 0.0), (5.70, 6.0)]]
+        fat_c = [[(7.5, 0.6), (3.6, 0.0), (0.0, 3.0), (3.6, 6.0), (7.5, 5.4)]]
+
+        self.assertEqual(_cap_max_aspect('M'), 1.16)
+        self.assertEqual(_cap_max_aspect('A'), 1.06)
+        self.assertEqual(_cap_max_aspect('B'), 0.85)
+        self.assertEqual(_cap_max_aspect('C'), 0.98)
+        self.assertEqual(_cap_glyph_abn_penalty('A', good_a), 0.0)
+        self.assertGreater(_cap_glyph_abn_penalty('A', fat_a_145), 2.5)
+        self.assertEqual(_cap_glyph_m_penalty(good_m), 0.0)
+        self.assertGreater(_cap_glyph_m_penalty(fat_m_140), 2.0)
+        self.assertGreaterEqual(_cap_glyph_m_penalty(float_m), 1.6)
+        self.assertLess(stroke_neatness_score(_strokes_to_deltas(fat_a_145), 'A'), -2.0)
+        self.assertLess(stroke_neatness_score(_strokes_to_deltas(fat_m_140), 'M'), -2.0)
+        self.assertLess(stroke_neatness_score(_strokes_to_deltas(fat_c), 'C'), -2.0)
+
+        # 2. _stitch_allcaps_letters softly caps wide A in SUBARRAY (<= 1.02) and wide M in CLIMBING (<= 1.14)
+        base_caps = {
+            'S': [[(3.0, 0.8), (1.4, 0.0), (0.2, 1.4), (2.8, 3.8), (1.6, 6.0), (0.0, 5.4)]],
+            'U': [[(0.0, 0.0), (0.2, 5.2), (1.6, 6.0), (3.0, 5.2), (3.2, 0.0)]],
+            'B': [[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (2.6, 1.2), (0.0, 3.0), (2.8, 4.5), (0.0, 6.0)]],
+            'A': fat_a_130,
+            'R': [[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (2.6, 1.4), (0.0, 3.0), (2.8, 6.0)]],
+            'Y': [[(0.0, 0.0), (1.6, 3.0)], [(3.2, 0.0), (1.6, 3.0)], [(1.6, 3.0), (1.6, 6.0)]],
+            'C': [[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.4)]],
+            'L': [[(0.0, 0.0), (0.0, 6.0), (3.0, 6.0)]],
+            'I': [[(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)]],
+            'M': fat_m_140,
+            'N': [[(0.0, 6.0), (0.0, 0.0), (3.2, 6.0), (3.2, 0.0)]],
+            'G': [[(3.2, 0.8), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.0), (3.2, 3.2), (1.8, 3.2)]],
+        }
+        stitched_sub = PersonalStrokePen._stitch_allcaps_letters(
+            [(c, _strokes_to_deltas(base_caps[c])) for c in 'SUBARRAY'], seed=7
+        )
+        pos_sub, _, _, _, _, _ = PersonalStrokePen._decode_polylines(stitched_sub)
+        # In SUBARRAY: S(1), U(1), B(2), A(2 strokes: idx 4,5), R(2), R(2), A(2 strokes: idx 10,11), Y(3)
+        for a_pair in ((pos_sub[4], pos_sub[5]), (pos_sub[10], pos_sub[11])):
+            apts = [p for st in a_pair for p in st]
+            asp_a = (max(p[0] for p in apts) - min(p[0] for p in apts)) / (max(p[1] for p in apts) - min(p[1] for p in apts))
+            self.assertLessEqual(asp_a, 1.02)
+
+        stitched_clm = PersonalStrokePen._stitch_allcaps_letters(
+            [(c, _strokes_to_deltas(base_caps[c])) for c in 'CLIMBING'], seed=7
+        )
+        pos_clm, _, _, _, _, _ = PersonalStrokePen._decode_polylines(stitched_clm)
+        # In CLIMBING: C(1), L(1), I(3), M(1 stroke: idx 5)
+        mpts = pos_clm[5]
+        asp_m = (max(p[0] for p in mpts) - min(p[0] for p in mpts)) / (max(p[1] for p in mpts) - min(p[1] for p in mpts))
+        self.assertLessEqual(asp_m, 1.14)
+
+        # 3. Builder._neural_aligned Pass 2e softly caps wide A in SUBARRAY (<= 1.02) and wide M in CLIMBING (<= 1.14)
+        def _lay_word(word):
+            out_s = []
+            ox = 0.0
+            for ch in word:
+                g = base_caps[ch]
+                gmin = min(p[0] for st in g for p in st)
+                gmax = max(p[0] for st in g for p in st)
+                for st in g:
+                    out_s.append([(ox + (px - gmin), py) for px, py in st])
+                ox += (gmax - gmin) + 1.8
+            return _strokes_to_deltas(out_s)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignCapAsp')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'text', 'text': 'SUBARRAY'}]})
+            b = Builder(store, profile, spec, seed=19)
+            b.rng = random.Random(19)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+
+            b._run_pen = lambda content, seed, cb: _lay_word('SUBARRAY')
+            out_sub, _, _ = b._neural_aligned('SUBARRAY', 18.0, row_spacing=28.0)
+            for a_pair in ((out_sub[4], out_sub[5]), (out_sub[10], out_sub[11])):
+                apts = [p for st in a_pair for p in st]
+                asp_a = (max(p[0] for p in apts) - min(p[0] for p in apts)) / (max(p[1] for p in apts) - min(p[1] for p in apts))
+                self.assertLessEqual(asp_a, 1.02)
+
+            b._run_pen = lambda content, seed, cb: _lay_word('CLIMBING')
+            out_clm, _, _ = b._neural_aligned('CLIMBING', 18.0, row_spacing=28.0)
+            mpts_al = out_clm[5]
+            asp_m_al = (max(p[0] for p in mpts_al) - min(p[0] for p in mpts_al)) / (max(p[1] for p in mpts_al) - min(p[1] for p in mpts_al))
+            self.assertLessEqual(asp_m_al, 1.14)
+
+    def test_v23_descender_ascender_crossbar_and_hyphen_spacing(self):
+        from types import SimpleNamespace
+
+        def _make_justify(y_bot=7.4, f_bar_right=11.1):
+            return _strokes_to_deltas([
+                [(0.0, 0.8), (2.2, 0.8)], [(1.5, 0.8), (1.5, 6.4), (0.2, 6.4)],              # J (desc)
+                [(3.2, 2.4), (3.2, 5.0), (4.6, 5.0), (4.6, 2.4)],                           # u
+                [(6.8, 2.5), (5.5, 2.4), (5.5, 3.7), (6.8, 3.7), (6.8, 5.0), (5.5, 5.0)],   # s
+                [(7.8, 0.8), (7.8, 5.0)], [(7.2, 2.4), (8.4, 2.4)],                         # t + bar
+                [(9.2, 2.4), (9.2, 5.0)], [(9.15, 1.3), (9.25, 1.4)],                       # i + dot
+                [(11.0, 0.8), (10.3, 0.8), (10.3, 5.0)], [(9.9, 2.4), (f_bar_right, 2.4)],  # f + bar
+                [(12.0, 2.4), (12.8, 5.0), (13.6, 2.4), (12.4, y_bot)],                     # y
+            ])
+
+        # 1. Shallow/non-descending y in Justify rejected (< -1.5); full descending y passes (>= -0.80)
+        self.assertLess(stroke_neatness_score(_make_justify(y_bot=5.47, f_bar_right=11.1), 'Justify'), -1.5)
+        self.assertGreaterEqual(stroke_neatness_score(_make_justify(y_bot=7.4, f_bar_right=11.1), 'Justify'), -0.80)
+
+        # 2. Crossbar bleed across adjacent i stem in Justify rejected (< -1.5)
+        bleed_j = _strokes_to_deltas([
+            [(0.0, 0.8), (2.2, 0.8)], [(1.5, 0.8), (1.5, 6.4), (0.2, 6.4)],
+            [(3.2, 2.4), (3.2, 5.0), (4.6, 5.0), (4.6, 2.4)],
+            [(6.8, 2.5), (5.5, 2.4), (5.5, 3.7), (6.8, 3.7), (6.8, 5.0), (5.5, 5.0)],
+            [(7.8, 0.8), (7.8, 5.0)], [(7.2, 2.4), (8.4, 2.4)],
+            [(9.2, 2.4), (9.2, 5.0)], [(9.15, 1.3), (9.25, 1.4)],
+            [(11.0, 0.8), (10.3, 0.8), (10.3, 5.0)], [(8.9, 3.2), (11.1, 3.2)],             # f bar shoots over i!
+            [(12.0, 2.4), (12.8, 5.0), (13.6, 2.4), (12.4, 7.4)],
+        ])
+        self.assertLess(stroke_neatness_score(bleed_j, 'Justify'), -1.5)
+
+        # 3. Shrunk lowercase l in 'total' rejected (< -1.5); tall ascender l passes (>= -0.80)
+        def _make_total(l_top=0.2):
+            return _strokes_to_deltas([
+                [(0.6, 0.8), (0.6, 5.0)], [(0.0, 2.4), (1.2, 2.4)],                         # t
+                [(2.0, 2.4), (2.0, 5.0), (3.8, 5.0), (3.8, 2.4), (2.0, 2.4)],               # o
+                [(4.9, 0.8), (4.9, 5.0)], [(4.3, 2.4), (5.5, 2.4)],                         # t
+                [(7.8, 2.4), (6.3, 2.4), (6.3, 5.0), (7.9, 5.0), (7.9, 2.4)],               # a
+                [(9.0, l_top), (9.0, 5.0)],                                                 # l
+            ])
+
+        self.assertLess(stroke_neatness_score(_make_total(l_top=2.4), 'total'), -1.5)
+        self.assertGreaterEqual(stroke_neatness_score(_make_total(l_top=0.2), 'total'), -0.80)
+
+        # 4. Hyphen spacing metrics and Pass 2e descender preservation in Justify
+        _, _, _, gb_h, ga_h = Builder._punct_metrics('-', 18.0)
+        self.assertGreaterEqual(gb_h, 2.5)
+        self.assertGreaterEqual(ga_h, 2.5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'JustifyDesc')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 30}, 'blocks': [{'kind': 'text', 'text': 'Justify'}]})
+            b = Builder(store, profile, spec, seed=23)
+            b.rng = random.Random(23)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            # Moderate y descender: 0.22 * xh (0.57 below med_bot=5.0), smaller than 0.12*core_w when J is tall!
+            b._run_pen = lambda content, seed, cb: _make_justify(y_bot=5.57, f_bar_right=11.1)
+            out_j, _, _ = b._neural_aligned('Justify', 20.0, row_spacing=30.0)
+            u_bot = max(p[1] for p in out_j[2])
+            u_xh = max(1.0, u_bot - min(p[1] for p in out_j[2]))
+            y_bot_out = max(p[1] for p in out_j[-1])
+            self.assertGreaterEqual(y_bot_out - u_bot, 0.18 * u_xh)
+
+        # 5. Exact task-528 regressions: short l in 'total'/'tal' and small sunken y in 'Justify'/'tify'
+        bad_total_528 = _strokes_to_deltas([
+            [(-0.42, 0.37), (0.58, 5.59)], [(-1.46, 3.42), (0.76, 3.42)],              # t
+            [(1.30, 3.82), (1.30, 5.58), (2.94, 5.58), (2.94, 3.82), (1.30, 3.82)],    # o (shrunk)
+            [(3.95, 0.99), (5.84, 5.75)], [(3.34, 3.21), (5.17, 3.21)],                # t
+            [(8.87, 2.79), (6.39, 2.79), (6.39, 5.80), (8.87, 5.80), (8.87, 2.79)],    # a
+            [(9.47, 3.01), (9.83, 5.54)],                                              # l (shorter than a!)
+        ])
+        bad_tal_528 = _strokes_to_deltas([
+            [(3.95, 0.99), (5.84, 5.75)], [(3.34, 3.21), (5.17, 3.21)],
+            [(8.87, 2.79), (6.39, 2.79), (6.39, 5.80), (8.87, 5.80), (8.87, 2.79)],
+            [(9.47, 3.01), (9.83, 5.54)],
+        ])
+        bad_justify_528 = _strokes_to_deltas([
+            [(0.11, 0.37), (4.83, 0.37)], [(3.4, 0.37), (3.4, 7.76), (0.11, 7.0)],     # J
+            [(4.90, 2.56), (4.90, 5.16), (7.64, 5.16), (7.64, 2.56)],                  # u
+            [(9.15, 2.15), (8.28, 2.15), (8.28, 3.7), (9.15, 3.7), (9.15, 5.19), (8.28, 5.19)],  # s
+            [(10.35, 0.66), (11.43, 5.04)], [(9.62, 3.08), (11.15, 3.08)],             # t
+            [(12.24, 2.36), (12.34, 5.18)], [(12.34, 1.04), (12.36, 1.10)],            # i
+            [(14.16, 1.92), (13.30, 1.92), (13.30, 4.99)], [(12.72, 3.96), (14.06, 3.96)],  # f
+            [(14.56, 3.82), (15.2, 5.1), (15.95, 3.82), (14.9, 6.64)],                 # y (tiny/sunken!)
+        ])
+        bad_tify_528 = _strokes_to_deltas([
+            [(10.35, 0.66), (11.43, 5.04)], [(9.62, 3.08), (11.15, 3.08)],
+            [(12.24, 2.36), (12.34, 5.18)], [(12.34, 1.04), (12.36, 1.10)],
+            [(14.16, 1.92), (13.30, 1.92), (13.30, 4.99)], [(12.72, 3.96), (14.06, 3.96)],
+            [(14.56, 3.82), (15.2, 5.1), (15.95, 3.82), (14.9, 6.64)],
+        ])
+        self.assertLess(stroke_neatness_score(bad_total_528, 'total'), -1.5)
+        self.assertLess(stroke_neatness_score(bad_tal_528, 'tal'), -1.5)
+        self.assertLess(stroke_neatness_score(bad_justify_528, 'Justify'), -1.5)
+        self.assertLess(stroke_neatness_score(bad_tify_528, 'tify'), -1.5)
 
 
 if __name__ == '__main__':

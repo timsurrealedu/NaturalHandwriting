@@ -320,14 +320,17 @@ class PersonalStrokePen:
             if idx > 0:
                 near_i = (ch == 'I' or prev_ch == 'I')
                 cur_x += cap_h * rng.uniform(0.21, 0.26) if near_i else cap_h * rng.uniform(0.17, 0.22)
+            max_asp = 1.10 if ch in 'MW' else (0.98 if ch in 'AGOQTXZ' else 0.88)
+            raw_asp = raw_w / raw_h
+            sc_x = sc * max(0.72, max_asp / raw_asp) if raw_asp > max_asp else sc
             slant = rng.uniform(-0.014, 0.014)
             for st in pos:
                 polys_all.append([
-                    (cur_x + (px - minx) * sc + slant * (target_bl - (target_bl + (py - ch_base_y) * sc)),
+                    (cur_x + (px - minx) * sc_x + slant * (target_bl - (target_bl + (py - ch_base_y) * sc)),
                      target_bl + (py - ch_base_y) * sc)
                     for px, py in st
                 ])
-            cur_x += raw_w * sc
+            cur_x += raw_w * sc_x
             prev_ch = ch
 
         rows = []
@@ -380,7 +383,7 @@ class PersonalStrokePen:
             length = max(40, int(round(tot * steps_mult)))
             return ((length + 7) // 8) * 8
         tot = 20.0
-        for ch in text:
+        for idx_c, ch in enumerate(text):
             if ch in 'MWHEBRKGQ':
                 tot += 21.5
             elif ch.isupper():
@@ -393,6 +396,8 @@ class PersonalStrokePen:
                 tot += 9.0
             else:
                 tot += 16.0
+            if idx_c > 0 and ch.lower() == text[idx_c - 1].lower() and ch.isalpha():
+                tot += 8.0
         length = max(32, int(round(tot * steps_mult)))
         return ((length + 7) // 8) * 8
 
@@ -495,6 +500,7 @@ class PersonalStrokePen:
         if _depth == 0:
             self.stats['total'] += 1
             self._ensure_on_device()
+        self._last_write_passed = False
         try:
             if text == '-':
                 import numpy as np
@@ -581,16 +587,19 @@ class PersonalStrokePen:
                     if passing_clean:
                         if _depth == 0:
                             self.stats['r1_pass' if step_k == 0 else 'r2_pass'] += 1
+                        self._last_write_passed = True
                         return max(passing_clean, key=lambda t: t[0])[1]
                     if step_k >= early_k and passing_any:
                         _, best_k, best_any_rows = max(passing_any, key=lambda t: t[0])
                         if _depth == 0:
                             self.stats['r1_pass' if best_k == 0 else 'r2_pass'] += 1
+                        self._last_write_passed = True
                         return best_any_rows
                 if passing_any:
                     _, best_k, best_any_rows = max(passing_any, key=lambda t: t[0])
                     if _depth == 0:
                         self.stats['r1_pass' if best_k == 0 else 'r2_pass'] += 1
+                    self._last_write_passed = True
                     return best_any_rows
                 if text == '1' and best_ver is not None and best_ver['pred'] in ('11', 'll', 'II'):
                     import numpy as np
@@ -633,12 +642,14 @@ class PersonalStrokePen:
             if clean1:
                 if _depth == 0:
                     self.stats['r1_pass'] += 1
+                self._last_write_passed = True
                 return max(clean1, key=lambda t: t[0])[2]
             if fast_mode and not strict_clean and passing_all:
                 best_p_rk, best_p_ver, best_p_rows = max(passing_all, key=lambda t: t[0])
-                if not (text.startswith('K') and len(text) >= 2 and best_p_ver.get('neatness', 0.0) < -1.35):
+                if best_p_ver.get('neatness', 0.0) >= -1.35:
                     if _depth == 0:
                         self.stats['r1_pass'] += 1
+                    self._last_write_passed = True
                     return best_p_rows
 
             tried_allcaps_stitch = False
@@ -686,7 +697,7 @@ class PersonalStrokePen:
                     st_rk = _rank(0.0, st_ver)
                     if st_ver.get('clean_pass'):
                         return stitched, True
-                    if st_ver['passed'] and (best_st is None or st_rk > best_st[0]):
+                    if st_ver['passed'] and st_ver.get('neatness', -5.0) >= -1.20 and (best_st is None or st_rk > best_st[0]):
                         best_st = (st_rk, stitched)
                     if st_rk > best_rank:
                         best_rows, best_ver, best_rank = stitched, st_ver, st_rk
@@ -698,6 +709,7 @@ class PersonalStrokePen:
                 st_rows, st_ok = _try_allcaps_stitch()
                 if st_ok:
                     self.stats['r3_split_pass'] += 1
+                    self._last_write_passed = True
                     return st_rows
 
             # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
@@ -726,6 +738,7 @@ class PersonalStrokePen:
                 st_rows, st_ok = _try_allcaps_stitch()
                 if st_ok:
                     self.stats['r3_split_pass'] += 1
+                    self._last_write_passed = True
                     return st_rows
             if _depth > 0:
                 sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)]
@@ -743,6 +756,7 @@ class PersonalStrokePen:
                     sweep_cfgs = base_sweeps[:1] if fast_mode else base_sweeps[:2]
             if passing_all:
                 clean_all = [t for t in passing_all if t[1].get('clean_pass')]
+                good_prose = [t for t in passing_all if t[1].get('neatness', 0.0) >= -1.35]
                 best_pass_neat = max(passing_all, key=lambda t: t[0])[1].get('neatness', 0.0)
                 if not strict_clean and not clean_all and best_pass_neat < -0.95 and _depth == 0:
                     for offset, sw_cfg, sw_mult, s_base in sweep_cfgs[:2]:
@@ -759,12 +773,14 @@ class PersonalStrokePen:
                             if ver['passed']:
                                 passing_all.append((rk, ver, rows))
                         clean_all = [t for t in passing_all if t[1].get('clean_pass')]
+                        good_prose = [t for t in passing_all if t[1].get('neatness', 0.0) >= -1.35]
                         if clean_all:
                             break
-                if clean_all or not strict_clean:
+                if clean_all or (not strict_clean and good_prose):
                     if _depth == 0:
                         self.stats['r2_pass' if clean_all or not any(v['passed'] for v in vers1) else 'r1_pass'] += 1
-                    return max(clean_all or passing_all, key=lambda t: t[0])[2]
+                    self._last_write_passed = True
+                    return max(clean_all or good_prose, key=lambda t: t[0])[2]
 
             # Round 2b: Style sweep over additional style anchors before splitting
             for offset, sw_cfg, sw_mult, s_base in sweep_cfgs:
@@ -781,13 +797,31 @@ class PersonalStrokePen:
                         best_rows, best_ver, best_rank = rows, ver, rk
                     if ver['passed']:
                         passing_sw.append((rk, ver, rows))
+                        passing_all.append((rk, ver, rows))
                 clean_sw = [t for t in passing_sw if t[1].get('clean_pass')]
-                if clean_sw or (passing_sw and not strict_clean):
+                good_sw = [t for t in passing_sw if t[1].get('neatness', 0.0) >= -1.35]
+                if clean_sw or (good_sw and not strict_clean):
                     if _depth == 0:
                         self.stats['r2_pass'] += 1
-                    return max(clean_sw or passing_sw, key=lambda t: t[0])[2]
+                    self._last_write_passed = True
+                    return max(clean_sw or good_sw, key=lambda t: t[0])[2]
 
             # Round 3: Smarter neural subword splitting for words >= 3 chars or 2-char num/sym without spaces
+            best_verified_stitch = None
+
+            def _seam_gap(left_t: str, right_t: str, base_gap: float) -> float:
+                if left_t and right_t:
+                    a, b = left_t[-1].lower(), right_t[0].lower()
+                    if a == b or (a in 'ilj' and b in 'ilj'):
+                        return max(base_gap, 0.78)
+                return base_gap
+
+            def _record_verified_stitch(rows_s, ver_s):
+                nonlocal best_verified_stitch
+                rk_s = _rank(0.0, ver_s)
+                if best_verified_stitch is None or rk_s > best_verified_stitch[0]:
+                    best_verified_stitch = (rk_s, rows_s, ver_s)
+
             can_split_2 = (len(text) == 2 and any(c.isdigit() or c.isupper() for c in text))
             if (len(text) >= 3 or can_split_2) and ' ' not in text and _depth < 2:
                 dig_gap = 1.05 if is_num_text else (0.85 if is_caps_text else 0.55)
@@ -807,15 +841,22 @@ class PersonalStrokePen:
                     if text.startswith('-'):
                         split_candidates.append(('-', text[1:], neg_gap))
                 elif len(text) == 3:
-                    split_candidates.append((text[:2], text[2:], dig_gap))
-                    split_candidates.append((text[:1], text[1:], dig_gap))
+                    split_candidates.append((text[:2], text[2:], _seam_gap(text[:2], text[2:], dig_gap)))
+                    split_candidates.append((text[:1], text[1:], _seam_gap(text[:1], text[1:], dig_gap)))
                 else:
+                    for k_dup in range(len(text) - 1):
+                        if text[k_dup].isalpha() and text[k_dup].lower() == text[k_dup + 1].lower():
+                            l_d, r_d = text[:k_dup + 1], text[k_dup + 1:]
+                            if l_d and r_d:
+                                split_candidates.append((l_d, r_d, _seam_gap(l_d, r_d, dig_gap)))
                     mid = len(text) // 2
-                    split_candidates.append((text[:mid], text[mid:], dig_gap))
+                    split_candidates.append((text[:mid], text[mid:], _seam_gap(text[:mid], text[mid:], dig_gap)))
+                    if len(text) >= 5:
+                        split_candidates.append((text[:mid + 1], text[mid + 1:], _seam_gap(text[:mid + 1], text[mid + 1:], dig_gap)))
+                    elif len(text) == 4:
+                        split_candidates.append((text[:3], text[3:], _seam_gap(text[:3], text[3:], 0.50 if text.isupper() else dig_gap)))
                     if len(text) >= 6 and not fast_mode:
-                        split_candidates.append((text[:mid - 1], text[mid - 1:], dig_gap))
-                    if text.isupper() and len(text) == 4:
-                        split_candidates.append((text[:3], text[3:], 0.50))
+                        split_candidates.append((text[:mid - 1], text[mid - 1:], _seam_gap(text[:mid - 1], text[mid - 1:], dig_gap)))
 
                 seen_splits = set()
                 dedup_splits = []
@@ -828,87 +869,134 @@ class PersonalStrokePen:
 
                 for sp_i, (l_txt, r_txt, gap_sp) in enumerate(split_candidates):
                     l_rows = self._write_luhman(l_txt, seed + 24509 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    l_ok = bool(getattr(self, '_last_write_passed', False))
                     r_rows = self._write_luhman(r_txt, seed + 25523 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    r_ok = bool(getattr(self, '_last_write_passed', False))
                     joined = self._stitch_subwords(l_rows, r_rows, gap=gap_sp, left_text=l_txt, right_text=r_txt)
                     j_ver = verifier.verify_batch([joined], text)[0]
-                    if (j_ver.get('clean_pass') if is_caps_text else j_ver['passed']):
+                    j_rk = _rank(0.0, j_ver)
+                    if (j_ver.get('clean_pass') if is_caps_text else (j_ver['passed'] and j_ver.get('neatness', 0.0) >= -1.35)):
                         if _depth == 0:
                             self.stats['r3_split_pass'] += 1
+                        self._last_write_passed = True
                         return joined
-                    j_rk = _rank(0.0, j_ver)
+                    if j_ver['passed']:
+                        passing_all.append((j_rk, j_ver, joined))
+                    if l_ok and r_ok:
+                        _record_verified_stitch(joined, j_ver)
                     if (j_rk > best_rank) if is_caps_text else (j_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10):
                         best_rows, best_ver, best_rank = joined, j_ver, max(best_rank, j_rk)
 
-                if len(text) >= 8:
-                    i1, i2 = len(text) // 3, (2 * len(text)) // 3
-                    parts = (text[:i1], text[i1:i2], text[i2:])
-                    r1 = self._write_luhman(parts[0], seed + 30103, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    r2 = self._write_luhman(parts[1], seed + 31121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    r3 = self._write_luhman(parts[2], seed + 32141, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                    joined3 = self._stitch_subwords(
-                        self._stitch_subwords(r1, r2, gap=0.55, left_text=parts[0], right_text=parts[1]),
-                        r3, gap=0.55, left_text=parts[0] + parts[1], right_text=parts[2],
+                if len(text) >= 5 and _depth == 0:
+                    dup_k = next(
+                        (k for k in range(len(text) - 1) if text[k].isalpha() and text[k].lower() == text[k + 1].lower()),
+                        None,
                     )
-                    j3_ver = verifier.verify_batch([joined3], text)[0]
-                    if (j3_ver.get('clean_pass') if is_caps_text else j3_ver['passed']):
-                        if _depth == 0:
-                            self.stats['r3_split_pass'] += 1
-                        return joined3
-                    j3_rk = _rank(0.0, j3_ver)
-                    if (j3_rk > best_rank) if is_caps_text else (j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10):
-                        best_rows, best_ver, best_rank = joined3, j3_ver, max(best_rank, j3_rk)
+                    if len(text) == 5 and dup_k is not None and 1 <= dup_k <= 3:
+                        parts = (text[:dup_k + 1], text[dup_k + 1:dup_k + 2], text[dup_k + 2:])
+                    elif len(text) == 5:
+                        parts = (text[:2], text[2:4], text[4:])
+                    else:
+                        i1, i2 = len(text) // 3, (2 * len(text)) // 3
+                        parts = (text[:i1], text[i1:i2], text[i2:])
+                    if all(parts):
+                        r1 = self._write_luhman(parts[0], seed + 30103, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        ok1 = bool(getattr(self, '_last_write_passed', False))
+                        r2 = self._write_luhman(parts[1], seed + 31121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        ok2 = bool(getattr(self, '_last_write_passed', False))
+                        r3 = self._write_luhman(parts[2], seed + 32141, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        ok3 = bool(getattr(self, '_last_write_passed', False))
+                        g12 = _seam_gap(parts[0], parts[1], 0.55)
+                        g23 = _seam_gap(parts[1], parts[2], 0.55)
+                        joined3 = self._stitch_subwords(
+                            self._stitch_subwords(r1, r2, gap=g12, left_text=parts[0], right_text=parts[1]),
+                            r3, gap=g23, left_text=parts[0] + parts[1], right_text=parts[2],
+                        )
+                        j3_ver = verifier.verify_batch([joined3], text)[0]
+                        j3_rk = _rank(0.0, j3_ver)
+                        if (j3_ver.get('clean_pass') if is_caps_text else (j3_ver['passed'] and j3_ver.get('neatness', 0.0) >= -1.35)):
+                            if _depth == 0:
+                                self.stats['r3_split_pass'] += 1
+                            self._last_write_passed = True
+                            return joined3
+                        if j3_ver['passed']:
+                            passing_all.append((j3_rk, j3_ver, joined3))
+                        if ok1 and ok2 and ok3:
+                            _record_verified_stitch(joined3, j3_ver)
+                        if (j3_rk > best_rank) if is_caps_text else (j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10):
+                            best_rows, best_ver, best_rank = joined3, j3_ver, max(best_rank, j3_rk)
 
                 # Verified single-capital stitched fallback for all-caps words when chunk splits fail clean_pass
                 if is_caps_text and _depth == 0 and len(text) >= 2:
                     st_rows, st_ok = _try_allcaps_stitch()
                     if st_ok:
                         self.stats['r3_split_pass'] += 1
+                        self._last_write_passed = True
                         return st_rows
                 if len(text) >= 9 and _depth == 0:
                     cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
                     chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
                     acc4 = self._write_luhman(chunks4[0], seed + 36107, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    all4_ok = bool(getattr(self, '_last_write_passed', False))
                     for ck_i, ck in enumerate(chunks4[1:], start=1):
                         nxt4 = self._write_luhman(ck, seed + 36107 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        acc4 = self._stitch_subwords(acc4, nxt4, gap=0.55, left_text=''.join(chunks4[:ck_i]), right_text=ck)
+                        all4_ok = all4_ok and bool(getattr(self, '_last_write_passed', False))
+                        prev_ck = ''.join(chunks4[:ck_i])
+                        acc4 = self._stitch_subwords(acc4, nxt4, gap=_seam_gap(prev_ck, ck, 0.55), left_text=prev_ck, right_text=ck)
                     j4_ver = verifier.verify_batch([acc4], text)[0]
                     if j4_ver['passed']:
                         self.stats['r3_split_pass'] += 1
+                        self._last_write_passed = True
                         return acc4
+                    if all4_ok:
+                        _record_verified_stitch(acc4, j4_ver)
                     if j4_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                         best_rows, best_ver = acc4, j4_ver
                     if best_ver['pred'] == text[:-1] and len(text) >= 6:
                         tail_rows = self._write_luhman(text[-1], seed + 44111, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=0.42, left_text=text[:-1], right_text=text[-1])
+                        joined_tail = self._stitch_subwords(best_rows, tail_rows, gap=_seam_gap(text[:-1], text[-1], 0.42), left_text=text[:-1], right_text=text[-1])
                         jt_ver = verifier.verify_batch([joined_tail], text)[0]
                         if jt_ver['passed']:
                             self.stats['r3_split_pass'] += 1
+                            self._last_write_passed = True
                             return joined_tail
                         if jt_ver['edit_sim'] >= best_ver['edit_sim'] + 0.05:
                             best_rows, best_ver = joined_tail, jt_ver
                     elif not fast_mode:
                         acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        all4b_ok = bool(getattr(self, '_last_write_passed', False))
                         for ck_i, ck in enumerate(chunks4[1:], start=1):
                             nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
-                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=0.55, left_text=''.join(chunks4[:ck_i]), right_text=ck)
+                            all4b_ok = all4b_ok and bool(getattr(self, '_last_write_passed', False))
+                            prev_ck = ''.join(chunks4[:ck_i])
+                            acc4_b = self._stitch_subwords(acc4_b, nxt4_b, gap=_seam_gap(prev_ck, ck, 0.55), left_text=prev_ck, right_text=ck)
                         j4b_ver = verifier.verify_batch([acc4_b], text)[0]
                         if j4b_ver['passed']:
                             self.stats['r3_split_pass'] += 1
+                            self._last_write_passed = True
                             return acc4_b
+                        if all4b_ok:
+                            _record_verified_stitch(acc4_b, j4b_ver)
                         if j4b_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                             best_rows, best_ver = acc4_b, j4b_ver
                 elif len(text) == 3 and _depth == 0 and not (fast_mode and best_ver['edit_sim'] >= 0.67):
                     r1 = self._write_luhman(text[0], seed + 33149, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    ok1 = bool(getattr(self, '_last_write_passed', False))
                     r2 = self._write_luhman(text[1], seed + 34157, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    ok2 = bool(getattr(self, '_last_write_passed', False))
                     r3 = self._write_luhman(text[2], seed + 35171, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    ok3 = bool(getattr(self, '_last_write_passed', False))
                     joined3 = self._stitch_subwords(
-                        self._stitch_subwords(r1, r2, gap=0.50, left_text=text[0], right_text=text[1]),
-                        r3, gap=0.50, left_text=text[:2], right_text=text[2],
+                        self._stitch_subwords(r1, r2, gap=_seam_gap(text[0], text[1], 0.50), left_text=text[0], right_text=text[1]),
+                        r3, gap=_seam_gap(text[1], text[2], 0.50), left_text=text[:2], right_text=text[2],
                     )
                     j3_ver = verifier.verify_batch([joined3], text)[0]
                     if j3_ver['passed']:
                         self.stats['r3_split_pass'] += 1
+                        self._last_write_passed = True
                         return joined3
+                    if ok1 and ok2 and ok3:
+                        _record_verified_stitch(joined3, j3_ver)
                     if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                         best_rows, best_ver = joined3, j3_ver
 
@@ -931,8 +1019,58 @@ class PersonalStrokePen:
                     if passing4:
                         if _depth == 0:
                             self.stats['r4_pass'] += 1
+                        self._last_write_passed = True
                         return max(passing4, key=lambda t: t[0])[1]
 
+            # Last-chance verified 2-char chunk stitch before accepting a misspelled raw fallback
+            if (_depth == 0 and not best_ver['passed'] and best_verified_stitch is None
+                    and 4 <= len(text) <= 8 and ' ' not in text):
+                chunks2 = []
+                idx_ck = 0
+                while idx_ck < len(text):
+                    if idx_ck + 1 < len(text) and text[idx_ck].isalpha() and text[idx_ck].lower() == text[idx_ck + 1].lower():
+                        chunks2.append(text[idx_ck:idx_ck + 1])
+                        idx_ck += 1
+                    else:
+                        chunks2.append(text[idx_ck:idx_ck + 2])
+                        idx_ck += 2
+                if len(chunks2) >= 2:
+                    acc2 = self._write_luhman(chunks2[0], seed + 49157, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                    all2_ok = bool(getattr(self, '_last_write_passed', False))
+                    for ck_i, ck in enumerate(chunks2[1:], start=1):
+                        nxt2 = self._write_luhman(ck, seed + 49157 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
+                        all2_ok = all2_ok and bool(getattr(self, '_last_write_passed', False))
+                        prev_ck = ''.join(chunks2[:ck_i])
+                        acc2 = self._stitch_subwords(acc2, nxt2, gap=_seam_gap(prev_ck, ck, 0.55), left_text=prev_ck, right_text=ck)
+                    j2_ver = verifier.verify_batch([acc2], text)[0]
+                    if j2_ver['passed']:
+                        self.stats['r3_split_pass'] += 1
+                        self._last_write_passed = True
+                        return acc2
+                    if all2_ok:
+                        _record_verified_stitch(acc2, j2_ver)
+
+            if _depth == 0 and not best_ver['passed'] and best_verified_stitch is not None:
+                _, vs_rows, vs_ver = best_verified_stitch
+                vs_ok = (
+                    vs_ver.get('neatness', -5.0) >= -1.4
+                    and (
+                        vs_ver['pred'].lower() == text.lower()
+                        or (vs_ver['edit_sim'] >= 0.80 and len(vs_ver['pred']) == len(text))
+                        or best_ver['edit_sim'] < 0.99
+                    )
+                )
+                if vs_ok:
+                    self.stats['r3_split_pass'] += 1
+                    self._last_write_passed = True
+                    return vs_rows
+
+            if _depth == 0 and passing_all:
+                self.stats['r2_pass'] += 1
+                self._last_write_passed = True
+                return max(passing_all, key=lambda t: t[0])[2]
+
+            self._last_write_passed = bool(best_ver['passed'])
             if _depth == 0:
                 self.stats['fallback'].append((text, best_ver['pred'], round(best_ver['mean_conf'], 3)))
             return best_rows
@@ -1068,7 +1206,7 @@ class PersonalStrokePen:
                 cand_pass = [(_rank(attn_sc, ver), ver, rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
                 if cand_pass:
                     best_cp = max(cand_pass, key=lambda t: t[0])
-                    if not (w.startswith('K') and len(w) >= 2 and best_cp[1].get('neatness', 0.0) < -1.35):
+                    if best_cp[1].get('neatness', 0.0) >= -1.35:
                         clean = [(best_cp[0], best_cp[2])]
             return max(clean, key=lambda t: t[0])[1] if clean else None
 
