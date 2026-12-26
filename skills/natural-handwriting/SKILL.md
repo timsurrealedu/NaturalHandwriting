@@ -121,6 +121,7 @@ Whenever drafting assignments, answer sheets, essays, reflections, or written no
 - **Clean semi-formal register for assignments:** direct, natural university student prose, never overly casual or slangy. Avoid informal Indonesian words (`cuma`, `doang`, `aja`, `gak`/`nggak`, `udah`, `banget`, `kayak`, `gimana`, `kalo`, `pake`, `emang`, `bikin`, `biar`, `sih`, `kok`, `dong`, `deh`, `gitu`, `tapi`); use clean standard equivalents (`hanya`, `saja`, `tidak`, `sudah`, `sangat`, `seperti`, `bagaimana`, `jika`, `menggunakan`, `memang`, `membuat`, `agar`, `namun`).
 - **Zero em-dashes** and no AI-tell phrasing or inflated transitions.
 - **Concise handwritten-answer length:** keep sentences crisp and student-paced (~120-160 words/sheet for Indonesian specs) so the result reads like a real handwritten sheet and renders fast.
+- **Assignment top-line header:** whenever generating an assignment (tugas, homework, latihan, soal, exercise, quiz, or answer sheet, unless a different header or non-assignment note is requested), place `"2902578396 Timothy Sebastian Darmawan"` in `blocks[0]` as the very first rendered line (top-level `"title"` is metadata only and is not drawn).
 
 ## Fast & Safe Multi-Document Workflow
 

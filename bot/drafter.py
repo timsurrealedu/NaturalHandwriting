@@ -80,6 +80,10 @@ HANDWRITTEN LENGTH BUDGET:
 - Show clean math steps without filler commentary.
 - Match the language of the user prompt / assignment (default Indonesian when prompt is Indonesian, English when English).
 
+ASSIGNMENT TOP-LINE HEADER (MANDATORY):
+- Whenever the user asks to generate an assignment (tugas, homework, latihan, soal, exercise, quiz, answer sheet, or uploaded assignment slides/PDF) and does NOT explicitly request a non-assignment note or a different header, put "2902578396 Timothy Sebastian Darmawan" on the very first top line of the page inside blocks[0] (for example {"kind": "text", "text": "2902578396 Timothy Sebastian Darmawan"} or "2902578396 Timothy Sebastian Darmawan\\nSesi 15").
+- Top-level "title" is metadata only and is NOT rendered onto the page, so never put the student ID/name header only in "title".
+
 PAGESPEC JSON SCHEMA (return JSON ONLY, no markdown fences):
 {
   "title": "Short Sheet Title",

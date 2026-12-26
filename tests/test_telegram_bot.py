@@ -147,6 +147,8 @@ class DrafterTests(unittest.TestCase):
     def test_sanitize_removes_informal_indonesian_slang_outside_math(self):
         self.assertIn("cuma", drafter.SYSTEM_PROMPT.lower())
         self.assertIn("doang", drafter.SYSTEM_PROMPT.lower())
+        self.assertIn("2902578396 Timothy Sebastian Darmawan", drafter.SYSTEM_PROMPT)
+        self.assertIn("blocks[0]", drafter.SYSTEM_PROMPT)
         raw = {
             "title": "Cuma Catatan",
             "blocks": [

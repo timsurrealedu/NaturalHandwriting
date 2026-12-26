@@ -353,6 +353,30 @@ class MultiColumnRegenerationTests(unittest.TestCase):
             self.assertEqual(captured_ys[1][1] - captured_ys[0][1], 24.0)
             self.assertEqual(captured_ys[2][1] - captured_ys[1][1], 48.0)
 
+    def test_lined_paper_fills_all_rules_down_to_1082_before_page_break(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            profile = {
+                'id': store.new_id(), 'name': 'FullPagePen', 'revision': 1, 'references': [],
+                'motionSource': 'inferred', 'style': {**DEFAULT_STYLE, 'height': 18.0}, 'symbols': {},
+            }
+            fake_pen = lambda _s, content, _seed, _cb: np.array(
+                [[0.0, 0.0, 1.0]] + [[2.0, -3.0, 0.0], [2.0, 3.0, 0.0], [1.5, 0.0, 1.0]] * max(1, len(content)),
+                dtype=np.float32,
+            )
+            # 28px spacing: y=74 + 36*28 = 1082 -> exactly 37 lines fit on Page 1.
+            text_37 = '\n'.join(f'line {i}' for i in range(1, 38))
+            spec_37 = page_spec({'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'text', 'text': text_37}]})
+            with patch.object(Builder, '_run_pen', fake_pen):
+                pages_37, _, _ = Builder(store, profile, spec_37, seed=21).build()
+            self.assertEqual(len(pages_37), 1)
+
+            text_38 = '\n'.join(f'line {i}' for i in range(1, 39))
+            spec_38 = page_spec({'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'text', 'text': text_38}]})
+            with patch.object(Builder, '_run_pen', fake_pen):
+                pages_38, _, _ = Builder(store, profile, spec_38, seed=21).build()
+            self.assertEqual(len(pages_38), 2)
+
     def test_full_line_measured_wrapping_and_divided_page_columns(self):
         from types import SimpleNamespace
 

@@ -2001,6 +2001,48 @@ class OcrAndAlignmentTests(unittest.TestCase):
             self.assertGreater(max(p[1] for p in out_dp[1]), dp_bl + 1.5)
             self.assertGreaterEqual(min(p[1] for p in out_dp[1]), min(p[1] for p in out_dp[2]) - 2.0)
 
+    def test_dynamic_does_not_swallow_yn_and_estimate_xh_handles_tall_only_subword(self):
+        import statistics
+        from types import SimpleNamespace
+
+        # 1. _estimate_xh returns 0.0 when a mixed word has <= n_tall strokes (e.g. merged 'Dyn')
+        tall_only_dyn = [
+            [(0.0, 0.0), (0.0, 7.0), (3.0, 3.5), (0.0, 0.0)],
+            [(3.8, 2.0), (4.8, 6.0), (5.8, 2.0), (4.0, 9.5), (6.2, 6.0), (7.6, 2.0), (7.6, 6.0)],
+        ]
+        self.assertEqual(PersonalStrokePen._estimate_xh(tall_only_dyn, 'Dyn'), 0.0)
+
+        # 2. Builder._neural_aligned('Dynamic', 26.1) must keep 'D' separate from 'y'/'n' (never shrink 'Dyn')
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignDyn')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'heading', 'text': 'Dynamic'}]})
+            b = Builder(store, profile, spec, seed=11)
+            b.rng = random.Random(11)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            dyn_raw = _strokes_to_deltas([
+                [(0.0, 0.0), (0.0, 7.5)],                                 # D stem
+                [(0.0, 0.0), (3.4, 2.5), (3.4, 5.5), (0.0, 7.5)],         # D belly
+                [(4.2, 3.8), (5.0, 7.0), (5.9, 3.8), (4.4, 10.2)],        # y (close to D!)
+                [(6.5, 4.0), (6.5, 7.4), (8.0, 4.2), (8.0, 7.4)],         # n
+                [(10.2, 4.0), (8.8, 4.6), (8.9, 7.4), (10.3, 6.2), (10.4, 7.4)],  # a
+                [(11.2, 4.0), (11.2, 7.4), (12.4, 4.2), (12.4, 7.4), (13.6, 4.2), (13.6, 7.4)],  # m
+                [(14.5, 4.2), (14.5, 7.4)],                               # i stem
+                [(14.5, 2.6), (14.6, 2.8)],                               # i dot
+                [(17.0, 4.2), (15.5, 5.0), (15.6, 7.2), (17.1, 7.2)],     # c
+            ])
+            b._run_pen = lambda content, seed, cb: dyn_raw
+            out_dyn, _, _ = b._neural_aligned('Dynamic', 26.1, row_spacing=28.0)
+            n_h = max(p[1] for p in out_dyn[3]) - min(p[1] for p in out_dyn[3])
+            a_h = max(p[1] for p in out_dyn[4]) - min(p[1] for p in out_dyn[4])
+            m_h = max(p[1] for p in out_dyn[5]) - min(p[1] for p in out_dyn[5])
+            med_am = statistics.median([a_h, m_h])
+            self.assertGreaterEqual(n_h, 0.80 * med_am)
+            self.assertLessEqual(n_h, 1.25 * med_am)
+            # D must stay clearly taller than lowercase n/a/m
+            d_h = max(p[1] for p in out_dyn[1]) - min(p[1] for p in out_dyn[1])
+            self.assertGreater(d_h, 1.45 * med_am)
+
 
 if __name__ == '__main__':
     unittest.main()

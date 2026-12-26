@@ -325,10 +325,21 @@ class Builder:
     def check(self):
         if self.cancel():raise InterruptedError('Generation canceled. Your saved notebook is unchanged.')
 
+    def _lined_last_rule_y(self):
+        rule=self.spec['paper']['spacing']
+        return 74.0+math.floor((1123.0-24.0-74.0)/rule)*rule
+
     def ensure_space(self,height):
         if height>997:
             raise InvalidInput('This block is taller than a page. Split it into smaller blocks.')
         if self.y+height>1071:self.new_page()
+
+    def ensure_line_space(self,step):
+        if self.spec['paper']['style']=='lined':
+            if self.y>self._lined_last_rule_y()+0.5:
+                self.new_page()
+            return
+        self.ensure_space(step)
 
     def emit(self,path,x=0,y=0,width=1,height=1,variation=True,pin=False,overshoot=0.0,stroke_width=None,variation_override=None,pressure_variation=1.0,color=None):
         if not path:return
@@ -1289,18 +1300,21 @@ class Builder:
                 elif content[0].isupper() and len(w_cl)>=2:
                     n_alpha_word=len([c for c in content if c.isalpha()])
                     cap_merges=0
-                    while cap_merges<2 and len(w_cl)>=2:
+                    while cap_merges<2 and len(w_cl)>n_alpha_word and len(w_cl)>=2:
                         c0,c1=w_cl[0],w_cl[1]
                         cap_ref_h=max(core_w,c0['body_maxy']-c0['body_miny'])
                         comb_w=max(c0['maxx'],c1['maxx'])-min(c0['minx'],c1['minx'])
-                        if not (content[0] in 'KBDPRYXHEFATI' or len(w_cl)>n_alpha_word):
+                        if comb_w>1.05*cap_ref_h:
                             break
-                        if comb_w>1.20*cap_ref_h:
-                            break
-                        if not _clusters_touch(c0,c1,positions,0.16*cap_ref_h):
+                        if not _clusters_touch(c0,c1,positions,0.14*core_w):
                             break
                         med_bl_w=statistics.median(cl['body_maxy'] for cl in w_cl)
-                        is_stem_left=(c0['w']<=0.45*cap_ref_h)
+                        if content[0]!='J' and c1['body_maxy']>med_bl_w+0.20*core_w:
+                            break
+                        is_stem_left=(c0['w']<=0.35*core_w)
+                        c1_h=c1['body_maxy']-c1['body_miny']
+                        if c1_h<=0.65*cap_ref_h and c1['body_miny']>=c0['body_miny']+0.30*cap_ref_h and not is_stem_left:
+                            break
                         is_upper_arm=(c1['body_maxy']<max(c0['body_maxy'],med_bl_w)-0.16*core_w)
                         is_kxy_extra=(content[0] in 'KXY' and len(w_cl)>n_alpha_word)
                         if not (is_stem_left or is_upper_arm or is_kxy_extra):
@@ -2210,7 +2224,7 @@ class Builder:
                         self.check()
                         is_last_line=(is_last_para and l_i==len(packed)-1)
                         step=heading_end_step if (is_heading and is_last_line) else spacing
-                        self.ensure_space(step if not is_heading else spacing)
+                        self.ensure_line_space(step if not is_heading else spacing)
                         dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                         dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
                         target_bl=self.y if is_lined else (self.y-size*.15+dy)
@@ -2250,7 +2264,7 @@ class Builder:
                         self.check()
                         is_last_line=(is_last_para and l_i==len(packed)-1)
                         step=heading_end_step if (is_heading and is_last_line) else spacing
-                        self.ensure_space(step if not is_heading else spacing)
+                        self.ensure_line_space(step if not is_heading else spacing)
                         dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                         dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
                         lead_off=indent_w
@@ -2270,7 +2284,7 @@ class Builder:
                         self.check()
                         is_last_line=(is_last_para and l_i==len(lines)-1)
                         step=heading_end_step if (is_heading and is_last_line) else spacing
-                        self.ensure_space(step if not is_heading else spacing)
+                        self.ensure_line_space(step if not is_heading else spacing)
                         dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                         dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
                         target_bl=self.y if is_lined else (self.y-size*.15+dy)
@@ -2286,7 +2300,7 @@ class Builder:
                         self.check()
                         is_last_line=(is_last_para and l_i==len(lines)-1)
                         step=heading_end_step if (is_heading and is_last_line) else spacing
-                        self.ensure_space(step if not is_heading else spacing)
+                        self.ensure_line_space(step if not is_heading else spacing)
                         line_indent=max(indent_w,(len(content)-len(content.lstrip(' ')))*size*.55)
                         dx=self.rng.uniform(-margin_jit*.5,margin_jit) if margin_jit else 0.0
                         dy=self.rng.uniform(-line_jit*.4,line_jit*.6) if line_jit else 0.0
@@ -2306,7 +2320,7 @@ class Builder:
             body_size=self.style.get('height',18.0)
             body_step=self._body_line_step()
             self.y=74+math.ceil(max(0,self.y-74)/rule)*rule
-            self.ensure_space(body_step)
+            self.ensure_line_space(body_step)
             baseline_y=self.y
             raw_bl=self._math_baseline_offset(block['tokens'],block['height'])
             raw_desc=max(0.0,block['height']-raw_bl)
@@ -3022,8 +3036,12 @@ class Builder:
                     elif not is_lined:
                         padded_prev=prev_band_kind in ('math','plot','table','diagram')
                         self.y+=2.0 if padded_prev else (4.0 if mode=='compact' else 6.0)
-                if band.keep_with_next and self.y+band.est_h+60.0>1071.0 and self.y>74.0:
-                    self.new_page()
+                if band.keep_with_next and self.y>74.0:
+                    if is_lined:
+                        if self.y+rule>self._lined_last_rule_y()+0.5:
+                            self.new_page()
+                    elif self.y+band.est_h+60.0>1071.0:
+                        self.new_page()
                 elif len(band.columns)>1 and self.y+band.est_h>1071.0 and self.y>74.0:
                     self.new_page()
                 row_start_page=len(self.pages)-1

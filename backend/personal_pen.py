@@ -236,7 +236,9 @@ class PersonalStrokePen:
         if txt:
             n_tall = sum(1 for c in txt if c.isupper() or c in 'bdfhkltgjpqy')
             n_body = sum(1 for c in txt if c.islower() and c not in 'bdfhkltgjpqy')
-            if n_body > 0 and n_tall > 0 and len(hs) > n_tall:
+            if n_body > 0 and n_tall > 0:
+                if len(hs) <= n_tall:
+                    return 0.0
                 drop_k = min(len(hs) - 1, max(1, round(len(hs) * n_tall / (n_body + n_tall))))
                 return float(statistics.median(hs[:-drop_k]))
         return float(hs[min(len(hs) - 1, int(0.45 * (len(hs) - 1)))])
