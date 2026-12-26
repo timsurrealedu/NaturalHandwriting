@@ -758,6 +758,19 @@ class TelegramBotTests(unittest.TestCase):
                 self.assertTrue(proc2.terminated)
                 self.assertIn("cancelled", tg.messages[-1][1].lower())
 
+    def test_bot_commands_menu_registration(self):
+        cmds = telegram_bot.BOT_COMMANDS
+        names = [c["command"] for c in cmds]
+        self.assertEqual(names, ["model", "login", "status", "new", "cancel", "stopgpu", "help"])
+        for c in cmds:
+            self.assertRegex(c["command"], r"^[a-z0-9_]{1,32}$")
+            self.assertTrue(1 <= len(c["description"]) <= 256)
+
+        tg = telegram_bot.TelegramClient("fake-token")
+        with patch.object(tg, "_call_json", return_value=True) as mock_call:
+            self.assertTrue(tg.set_my_commands(cmds))
+        mock_call.assert_called_once_with("setMyCommands", {"commands": cmds}, timeout=30)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 
 - **Repo / Remote:** `https://github.com/timsurrealedu/NaturalHandwriting.git`
 - **Primary OS:** `Either`
-- **Last Edited On:** `Arch` (`2026-12-26 12:42 +07:00`)
+- **Last Edited On:** `Arch` (`2026-12-26 12:48 +07:00`)
 - **Branch:** `main`
-- **Git Status:** `pushed (add live /model switcher with inline buttons and in-Telegram /login OAuth flow for Antigravity CLI; deployed to OCI)`
-- **Next / Notes:** `Added /model (inline picker + aliases helium|neon|carbon|hydrogen|auto|gemini|<id>, persisted in state/config.json, clears agy_conv.txt while preserving draft.json) and /login (interactive agy login --no-browser subprocess flow with 5-minute timeout, /cancel support, and 1-tap button on AgyAuthError) directly inside Telegram. Verified 132/132 Python tests and deployed to OCI.`
+- **Git Status:** `pushed (register Telegram native / slash-command autocomplete menu via setMyCommands on startup; deployed to OCI)`
+- **Next / Notes:** `Registered BOT_COMMANDS (model, login, status, new, cancel, stopgpu, help) via TelegramClient.set_my_commands() on bot startup in bot/telegram_bot.py (non-fatal warning on failure). Verified tests/test_telegram_bot.py and deployed to OCI.`

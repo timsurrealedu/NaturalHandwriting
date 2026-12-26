@@ -125,6 +125,9 @@ class TelegramClient:
             payload["text"] = text[:190]
         return self._call_json("answerCallbackQuery", payload, timeout=15)
 
+    def set_my_commands(self, commands: list[dict[str, str]]) -> Any:
+        return self._call_json("setMyCommands", {"commands": commands}, timeout=30)
+
     def send_photo(self, chat_id: str | int, path: Path, caption: str = "") -> Any:
         ctype = mimetypes.guess_type(path.name)[0] or "image/png"
         fields = {"chat_id": str(chat_id)}
@@ -208,6 +211,16 @@ def _login_keyboard() -> dict[str, Any]:
 
 _OAUTH_URL_RE = re.compile(r"https://\S+")
 _LOGIN_TIMEOUT_SEC = 300.0
+
+BOT_COMMANDS: list[dict[str, str]] = [
+    {"command": "model", "description": "Switch drafter model or backend"},
+    {"command": "login", "description": "Sign in to Antigravity (Google AI Pro)"},
+    {"command": "status", "description": "Check drafter, GPU, and active draft"},
+    {"command": "new", "description": "Start a fresh draft (clears current)"},
+    {"command": "cancel", "description": "Cancel pending login or clear draft"},
+    {"command": "stopgpu", "description": "Stop the warm Colab T4 session"},
+    {"command": "help", "description": "Show usage and supported file types"},
+]
 
 
 class HandwritingBot:
@@ -848,6 +861,10 @@ class HandwritingBot:
 
     def run_forever(self) -> None:
         offset = self._load_offset()
+        try:
+            self.tg.set_my_commands(BOT_COMMANDS)
+        except Exception as exc:
+            print(f"[nh-bot] setMyCommands warning: {exc}", file=sys.stderr, flush=True)
         self.colab.start_idle_watcher()
         try:
             while True:
