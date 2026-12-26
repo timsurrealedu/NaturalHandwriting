@@ -621,6 +621,27 @@ def _render_via_colab(
         spec_bytes = json.dumps(spec).encode("utf-8")
         spec_file.write_bytes(spec_bytes)
 
+        def _run_colab(
+            cmd: list[str],
+            *,
+            step: str,
+            timeout: int,
+            stdout: Any = None,
+            capture_output: bool = False,
+            check: bool = True,
+        ) -> subprocess.CompletedProcess[str]:
+            try:
+                return subprocess.run(
+                    cmd,
+                    stdout=stdout,
+                    capture_output=capture_output,
+                    text=capture_output,
+                    timeout=timeout,
+                    check=check,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"Colab {step} timed out after {timeout}s (disconnected)") from exc
+
         fresh_bundle = True
         if not managed:
             probe_py.write_text(
@@ -631,12 +652,16 @@ def _render_via_colab(
                 f"print('WARM_SESSION_READY' if ok else 'WARM_SESSION_COLD', flush=True)\n",
                 encoding="utf-8",
             )
-            probe = subprocess.run(
-                [colab_bin, "exec", "--timeout", "60", "-s", sess, "-f", str(probe_py)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            try:
+                probe = subprocess.run(
+                    [colab_bin, "exec", "--timeout", "60", "-s", sess, "-f", str(probe_py)],
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"Colab session {sess} timed out during warm probe (disconnected)") from exc
             if probe.returncode == 0 and "WARM_SESSION_READY" in (probe.stdout or ""):
                 fresh_bundle = False
                 if show_progress:
@@ -685,26 +710,59 @@ def _render_via_colab(
                 new_cmd.extend(["--gpu", gpu])
             if show_progress:
                 print(f"[colab] Provisioning session {sess} (gpu={gpu})...", file=sys.stderr, flush=True)
-            subprocess.run(new_cmd, stdout=sys.stderr, check=True)
+            _run_colab(new_cmd, step="session creation", timeout=180, stdout=sys.stderr, check=True)
 
         try:
             if fresh_bundle:
                 if show_progress:
                     print(f"[colab] Uploading job bundle ({job_tar.stat().st_size // 1024} KB)...", file=sys.stderr, flush=True)
-                subprocess.run([colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"], stdout=sys.stderr, check=True)
+                _run_colab(
+                    [colab_bin, "upload", "-s", sess, str(job_tar), "/content/nh_job.tar.gz"],
+                    step="bundle upload",
+                    timeout=180,
+                    stdout=sys.stderr,
+                    check=True,
+                )
             else:
                 if show_progress:
                     print(f"[colab] Uploading spec.json ({len(spec_bytes)} bytes)...", file=sys.stderr, flush=True)
-                subprocess.run([colab_bin, "upload", "-s", sess, str(spec_file), "/content/nh_work/spec.json"], stdout=sys.stderr, check=True)
+                _run_colab(
+                    [colab_bin, "upload", "-s", sess, str(spec_file), "/content/nh_work/spec.json"],
+                    step="spec upload",
+                    timeout=180,
+                    stdout=sys.stderr,
+                    check=True,
+                )
             if show_progress:
                 print(f"[colab] Running remote render on {sess} (timeout={colab_timeout}s)...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "exec", "--timeout", str(colab_timeout), "-s", sess, "-f", str(runner_py)], stdout=sys.stderr, check=True)
+            _run_colab(
+                [colab_bin, "exec", "--timeout", str(colab_timeout), "-s", sess, "-f", str(runner_py)],
+                step="remote render",
+                timeout=max(120, int(colab_timeout) + 60),
+                stdout=sys.stderr,
+                check=True,
+            )
             if show_progress:
                 print("[colab] Downloading rendered outputs...", file=sys.stderr, flush=True)
-            subprocess.run([colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)], stdout=sys.stderr, check=True)
+            _run_colab(
+                [colab_bin, "download", "-s", sess, "/content/nh_out.tar.gz", str(out_tar)],
+                step="output download",
+                timeout=180,
+                stdout=sys.stderr,
+                check=True,
+            )
         finally:
             if managed:
-                subprocess.run([colab_bin, "stop", "-s", sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    subprocess.run(
+                        [colab_bin, "stop", "-s", sess],
+                        timeout=60,
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except subprocess.TimeoutExpired:
+                    pass
 
         out_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(out_tar, "r:gz") as tf:

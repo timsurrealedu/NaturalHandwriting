@@ -19,13 +19,14 @@ import uuid
 
 from backend.storage import Store
 from scripts.render_handwriting import default_data_dir, select_profile
-from .colab_manager import ColabAuthError, ColabRenderManager
+from .colab_manager import ColabAuthError, ColabRenderCancelledError, ColabRenderManager
 from .drafter import (
     AgyAuthError,
     DEFAULT_AGY_MODEL,
     DEFAULT_GEMINI_MODEL,
     DraftError,
     RateLimitError,
+    _count_words,
     draft_spec,
     format_spec_preview,
     is_agy_ready,
@@ -207,6 +208,45 @@ def _model_keyboard() -> dict[str, Any]:
 
 def _login_keyboard() -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": "Sign in to Antigravity", "callback_data": "login:agy"}]]}
+
+
+def _cancel_render_keyboard() -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": "Cancel Render", "callback_data": "cancel_render"}]]}
+
+
+def _format_elapsed(seconds: int | float | None) -> str:
+    if seconds is None:
+        return "0s"
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    return f"{mins}m {rem}s" if rem else f"{mins}m"
+
+
+_REVISION_VERB_RE = re.compile(
+    r"\b(?:shorter|longer|make|change|add|remove|fix|rewrite|edit|update|"
+    r"ubah|ganti|tambah|hapus|pendek|pendekin|pendekkan|panjang|panjangin|revisi|singkat|perbaiki)\b",
+    re.IGNORECASE,
+)
+
+_RENDER_STATUS_RE = re.compile(
+    r"(?:\bdone\b|\bready\b|\bfinished\b|\bstatus\b|\bprogress\b|\beta\b|"
+    r"\bhow\s+long\b|\bstill\s+(?:rendering|going|working)\b|\btaking\s+(?:so\s+)?long\b|"
+    r"\bany\s+update\b|\budah\s+(?:selesai|jadi|kelar)\b|\bsudah\s+(?:selesai|jadi|kelar)\b|"
+    r"\bselesai\s+belum\b|\bmasih\s+(?:lama|jalan|proses|render)\b|\bbelum\s+(?:jadi|selesai|kelar)\b|"
+    r"\bkok\s+lama\b|\blama\s+banget\b|\bsampai\s+mana\b|\bsampe\s+mana\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_render_status_query(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > 64:
+        return False
+    if _REVISION_VERB_RE.search(stripped):
+        return False
+    return bool(_RENDER_STATUS_RE.search(stripped))
 
 
 _OAUTH_URL_RE = re.compile(r"https://\S+")
@@ -540,6 +580,12 @@ class HandwritingBot:
             preview = f"{note}\n\n{preview}"
         self.tg.send_message(chat_id, preview, reply_markup=_draft_keyboard())
 
+    def _safe_answer_callback(self, callback_id: str, text: str = "") -> None:
+        try:
+            self.tg.answer_callback(callback_id, text)
+        except Exception as exc:
+            print(f"[nh-bot] answerCallbackQuery warning: {exc}", file=sys.stderr, flush=True)
+
     def _handle_draft_error(self, chat_id: str, exc: Exception) -> None:
         if isinstance(exc, AgyAuthError):
             self.tg.send_message(chat_id, str(exc), reply_markup=_login_keyboard())
@@ -596,15 +642,22 @@ class HandwritingBot:
 
         if text == "/status":
             st = self.colab.status()
-            gpu_state = "rendering" if st["rendering"] else (
-                f"warm (auto-stop in ~{st['idle_remaining_min']}m)" if st["active"] else "stopped"
-            )
+            if st["rendering"]:
+                elapsed = _format_elapsed(st.get("render_elapsed_sec"))
+                gpu_state = f"rendering ({elapsed} elapsed)"
+                markup = _cancel_render_keyboard()
+            else:
+                gpu_state = (
+                    f"warm (auto-stop in ~{st['idle_remaining_min']}m)" if st["active"] else "stopped"
+                )
+                markup = None
             draft = self._load_draft()
             draft_state = f"{draft.get('title', 'active')} ({len(draft.get('blocks') or [])} blocks)" if draft else "none"
             d_backend, d_model = self._active_drafter()
             self.tg.send_message(
                 chat_id,
                 f"Drafter: {d_backend} ({d_model})\nGPU ({st['session_name']}): {gpu_state}\nActive draft: {draft_state}",
+                reply_markup=markup,
             )
             return
 
@@ -616,6 +669,13 @@ class HandwritingBot:
         if text == "/cancel":
             if self._abort_login():
                 self.tg.send_message(chat_id, "Antigravity login cancelled.")
+                return
+            if self.colab.status().get("rendering"):
+                self.colab.cancel_render()
+                self.tg.send_message(
+                    chat_id,
+                    "Render cancelled. Your draft is still saved. Tap Render to retry, or send /cancel again to clear the draft.",
+                )
                 return
             self._clear_draft()
             self.tg.send_message(chat_id, "Active draft cleared.")
@@ -678,6 +738,17 @@ class HandwritingBot:
         if text.startswith("/new "):
             force_new = True
             text = text[5:].strip()
+
+        if not force_new:
+            st = self.colab.status()
+            if st.get("rendering") and _is_render_status_query(text):
+                elapsed = _format_elapsed(st.get("render_elapsed_sec"))
+                self.tg.send_message(
+                    chat_id,
+                    f"Still rendering on Colab T4 ({elapsed} elapsed). I'll send PNGs + PDF when ready.",
+                    reply_markup=_cancel_render_keyboard(),
+                )
+                return
 
         active = None if force_new else self._load_draft()
         try:
@@ -745,6 +816,8 @@ class HandwritingBot:
             else:
                 self.tg.send_message(chat_id, "Render finished, but no PDF output was produced.")
             self._prune_jobs()
+        except ColabRenderCancelledError:
+            return
         except ColabAuthError as exc:
             self.tg.send_message(chat_id, str(exc))
         except Exception as exc:
@@ -759,8 +832,18 @@ class HandwritingBot:
         data = str(cb.get("data") or "")
 
         if data == "login:agy":
-            self.tg.answer_callback(cb_id, "Starting Antigravity login...")
+            self._safe_answer_callback(cb_id, "Starting Antigravity login...")
             self._start_agy_login(chat_id)
+            return
+
+        if data == "cancel_render":
+            cancelled = self.colab.cancel_render()
+            if cancelled:
+                self._safe_answer_callback(cb_id, "Cancelling render...")
+                self.tg.send_message(chat_id, "Render cancelled. Your draft is still saved. Tap Render to retry.")
+            else:
+                self._safe_answer_callback(cb_id, "No active render")
+                self.tg.send_message(chat_id, "No render is currently running.")
             return
 
         if data.startswith("model:"):
@@ -768,20 +851,20 @@ class HandwritingBot:
             chosen_b = parts[1].strip().lower() if len(parts) > 1 else "auto"
             chosen_m = parts[2].strip() if len(parts) > 2 and parts[2].strip() else None
             if chosen_b not in ("auto", "agy", "gemini"):
-                self.tg.answer_callback(cb_id, "Invalid model")
+                self._safe_answer_callback(cb_id, "Invalid model")
                 return
             active_b, active_m = self._apply_model_choice(chosen_b, chosen_m)
-            self.tg.answer_callback(cb_id, f"Switched to {active_b}")
+            self._safe_answer_callback(cb_id, f"Switched to {active_b}")
             self._format_model_confirmation(chat_id, chosen_b, active_b, active_m)
             return
 
         if data == "cancel":
             if self._abort_login():
-                self.tg.answer_callback(cb_id, "Login cancelled")
+                self._safe_answer_callback(cb_id, "Login cancelled")
                 self.tg.send_message(chat_id, "Antigravity login cancelled.")
                 return
             self._clear_draft()
-            self.tg.answer_callback(cb_id, "Draft cleared")
+            self._safe_answer_callback(cb_id, "Draft cleared")
             self.tg.send_message(chat_id, "Draft cleared.")
             return
 
@@ -790,25 +873,42 @@ class HandwritingBot:
             job_dir = self.jobs_dir / job_id
             candidates = list(job_dir.glob("*.slate-notebook")) if job_dir.is_dir() else []
             if not candidates:
-                self.tg.answer_callback(cb_id, "File expired")
+                self._safe_answer_callback(cb_id, "File expired")
                 self.tg.send_message(chat_id, "That .slate-notebook file was already pruned.")
                 return
-            self.tg.answer_callback(cb_id, "Sending .slate-notebook")
+            self._safe_answer_callback(cb_id, "Sending .slate-notebook")
             self.tg.send_document(chat_id, candidates[0])
             return
 
         if data.startswith("revise:"):
             mode = data.split(":", 1)[1]
+            if mode not in ("shorter", "longer"):
+                self._safe_answer_callback(cb_id, "Unknown option")
+                return
             active = self._load_draft()
             if active is None:
-                self.tg.answer_callback(cb_id, "No active draft")
+                self._safe_answer_callback(cb_id, "No active draft")
+                self.tg.send_message(chat_id, "No active draft to revise. Send a file or prompt first.")
                 return
-            self.tg.answer_callback(cb_id, "Revising...")
-            instruction = (
-                "Make the prose noticeably shorter and crisper (closer to 90-120 words), keeping every key fact and formula."
-                if mode == "shorter"
-                else "Add slightly more clear step-by-step explanation while staying concise for handwriting and keeping timmy-voice."
-            )
+            before_words = _count_words(active)
+            if mode == "shorter":
+                self._safe_answer_callback(cb_id, "Making it shorter...")
+                self.tg.send_message(chat_id, "Making draft shorter...")
+                target_words = max(60, round(before_words * 0.65))
+                instruction = (
+                    f"Shorten this draft noticeably from ~{before_words} words down to about {target_words} words. "
+                    "Tighten phrasing across all text blocks while preserving any required top-line header, "
+                    "key answers, formulas, and pseudocode."
+                )
+            else:
+                self._safe_answer_callback(cb_id, "Adding detail...")
+                self.tg.send_message(chat_id, "Adding more detail to draft...")
+                target_words = max(before_words + 40, round(before_words * 1.35))
+                instruction = (
+                    f"Expand this draft from ~{before_words} words to about {target_words} words with clearer "
+                    "step-by-step explanations across the text blocks. Keep concise handwriting length and "
+                    "timmy-voice, and preserve any required top-line header, key answers, formulas, and pseudocode."
+                )
             try:
                 d_backend, d_model = self._active_drafter()
                 meta: dict[str, Any] = {}
@@ -826,7 +926,9 @@ class HandwritingBot:
                 )
                 self._save_draft(spec)
                 self._save_conv_id(meta.get("conversation_id") if d_backend == "agy" else None)
-                self._send_draft_preview(chat_id, spec)
+                after_words = _count_words(spec)
+                verb = "Shortened" if mode == "shorter" else "Expanded"
+                self._send_draft_preview(chat_id, spec, note=f"{verb} (~{before_words} -> ~{after_words} words)")
             except Exception as exc:
                 self._handle_draft_error(chat_id, exc)
             return
@@ -837,21 +939,31 @@ class HandwritingBot:
                 theme = "yellow"
             active = self._load_draft()
             if active is None:
-                self.tg.answer_callback(cb_id, "No active draft")
+                self._safe_answer_callback(cb_id, "No active draft")
                 self.tg.send_message(chat_id, "No active draft to render. Send a file or prompt first.")
                 return
-            if self.colab.status()["rendering"]:
-                self.tg.answer_callback(cb_id, "Already rendering")
-                self.tg.send_message(chat_id, "A render is already running on Colab T4. Wait for it to finish.")
+            st = self.colab.status()
+            if st["rendering"]:
+                elapsed = _format_elapsed(st.get("render_elapsed_sec"))
+                self._safe_answer_callback(cb_id, "Already rendering")
+                self.tg.send_message(
+                    chat_id,
+                    f"A render is already running on Colab T4 ({elapsed} elapsed). Wait for it to finish or cancel it.",
+                    reply_markup=_cancel_render_keyboard(),
+                )
                 return
-            self.tg.answer_callback(cb_id, f"Rendering ({theme})...")
-            self.tg.send_message(chat_id, f"Rendering on Colab T4 ({theme} paper). I'll send PNGs + PDF when ready.")
+            self._safe_answer_callback(cb_id, f"Rendering ({theme})...")
+            self.tg.send_message(
+                chat_id,
+                f"Rendering on Colab T4 ({theme} paper). I'll send PNGs + PDF when ready.",
+                reply_markup=_cancel_render_keyboard(),
+            )
             t = threading.Thread(target=self._run_render_job, args=(chat_id, active, theme), daemon=True)
             self._render_thread = t
             t.start()
             return
 
-        self.tg.answer_callback(cb_id)
+        self._safe_answer_callback(cb_id)
 
     def handle_update(self, update: dict[str, Any]) -> None:
         if update.get("callback_query"):
@@ -930,6 +1042,7 @@ def main() -> int:
         session_name=session_name,
         gpu="T4",
         idle_minutes=idle_min,
+        colab_timeout=int(os.environ.get("NH_COLAB_TIMEOUT", "600")),
         on_idle_stop=_notify_idle,
     )
     bot = HandwritingBot(

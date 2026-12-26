@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -12,6 +13,10 @@ from typing import Any, Callable
 
 
 class ColabAuthError(RuntimeError):
+    pass
+
+
+class ColabRenderCancelledError(RuntimeError):
     pass
 
 
@@ -35,7 +40,39 @@ _DEAD_SESSION_MARKERS = (
     "disconnected",
     "not running",
     "expired",
+    "timed out",
+    "timeout",
+    "wedged",
 )
+
+
+def _terminate_proc(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=2.0)
+                return
+            except Exception:
+                pass
+        except ProcessLookupError:
+            return
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def _is_auth_error(text: str) -> bool:
@@ -91,7 +128,7 @@ class ColabRenderManager:
         session_name: str = "nh-oci",
         gpu: str = "T4",
         idle_minutes: int = 30,
-        colab_timeout: int = 1800,
+        colab_timeout: int = 600,
         on_idle_stop: Callable[[str], None] | None = None,
     ):
         self.repo_root = Path(repo_root)
@@ -107,6 +144,9 @@ class ColabRenderManager:
         self._state_lock = threading.Lock()
         self._session_active = False
         self._rendering = False
+        self._render_started_at = 0.0
+        self._cancel_requested = False
+        self._active_proc: subprocess.Popen[str] | None = None
         self._last_used = 0.0
         self._stop_event = threading.Event()
         self._watcher: threading.Thread | None = None
@@ -124,7 +164,59 @@ class ColabRenderManager:
         env = os.environ.copy()
         bin_dir = str(Path(self.python_bin).parent)
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+        with self._state_lock:
+            track_proc = self._rendering
+            if track_proc and self._cancel_requested:
+                raise ColabRenderCancelledError("Render cancelled.")
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=(os.name == "posix"),
+        )
+        if track_proc:
+            with self._state_lock:
+                if self._cancel_requested:
+                    _terminate_proc(proc)
+                    raise ColabRenderCancelledError("Render cancelled.")
+                self._active_proc = proc
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _terminate_proc(proc)
+            try:
+                stdout, stderr = proc.communicate(timeout=5.0)
+            except Exception:
+                stdout, stderr = "", ""
+            if track_proc:
+                with self._state_lock:
+                    if self._cancel_requested:
+                        raise ColabRenderCancelledError("Render cancelled.")
+            err_msg = ((stderr or "").strip() + f"\nCommand timed out after {timeout}s (disconnected)").strip()
+            return subprocess.CompletedProcess(cmd, 124, stdout=stdout or "", stderr=err_msg)
+        finally:
+            if track_proc:
+                with self._state_lock:
+                    if self._active_proc is proc:
+                        self._active_proc = None
+        if track_proc:
+            with self._state_lock:
+                if self._cancel_requested:
+                    raise ColabRenderCancelledError("Render cancelled.")
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout or "", stderr=stderr or "")
+
+    def cancel_render(self) -> bool:
+        """Cancel an in-flight render without waiting on the session lock."""
+        with self._state_lock:
+            if not self._rendering:
+                return False
+            self._cancel_requested = True
+            proc = self._active_proc
+        if proc is not None:
+            _terminate_proc(proc)
+        return True
 
     def _create_session(self) -> None:
         colab = self._colab_bin()
@@ -159,6 +251,7 @@ class ColabRenderManager:
         self._create_session()
 
     def stop_session(self) -> bool:
+        self.cancel_render()
         with self._lock:
             return self._stop_session_unlocked()
 
@@ -206,10 +299,15 @@ class ColabRenderManager:
         with self._lock:
             with self._state_lock:
                 self._rendering = True
+                self._render_started_at = time.monotonic()
+                self._cancel_requested = False
             try:
                 self.ensure_session()
                 proc = self._invoke_cli(spec_path, out_dir, paper_theme, fast)
                 if proc.returncode != 0:
+                    with self._state_lock:
+                        if self._cancel_requested:
+                            raise ColabRenderCancelledError("Render cancelled.")
                     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                     if _is_auth_error(combined):
                         raise ColabAuthError("Colab auth expired or missing. SSH into OCI and re-authenticate colab-cli.")
@@ -217,6 +315,9 @@ class ColabRenderManager:
                         self._stop_session_unlocked()
                         self._create_session()
                         proc = self._invoke_cli(spec_path, out_dir, paper_theme, fast)
+                        with self._state_lock:
+                            if self._cancel_requested:
+                                raise ColabRenderCancelledError("Render cancelled.")
                         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                         if proc.returncode != 0:
                             if _is_auth_error(combined):
@@ -230,24 +331,34 @@ class ColabRenderManager:
                     self._last_used = time.monotonic()
 
                 return _parse_renderer_json(proc.stdout or "")
+            except ColabRenderCancelledError:
+                raise
             finally:
                 with self._state_lock:
                     self._rendering = False
+                    self._render_started_at = 0.0
+                    self._cancel_requested = False
+                    self._active_proc = None
 
     def status(self) -> dict[str, Any]:
         with self._state_lock:
             active = self._session_active
             rendering = self._rendering
             last_used = self._last_used
+            render_started_at = self._render_started_at
         idle_rem = None
         if active and not rendering and last_used > 0:
             elapsed = time.monotonic() - last_used
             idle_rem = max(0, int(round((self.idle_minutes * 60 - elapsed) / 60)))
+        render_elapsed_sec = None
+        if rendering and render_started_at > 0:
+            render_elapsed_sec = max(0, int(round(time.monotonic() - render_started_at)))
         return {
             "session_name": self.session_name,
             "active": active,
             "rendering": rendering,
             "idle_remaining_min": idle_rem,
+            "render_elapsed_sec": render_elapsed_sec,
         }
 
     def start_idle_watcher(self) -> None:

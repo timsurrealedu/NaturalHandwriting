@@ -773,6 +773,292 @@ class TelegramBotTests(unittest.TestCase):
             self.assertTrue(tg.set_my_commands(cmds))
         mock_call.assert_called_once_with("setMyCommands", {"commands": cmds}, timeout=30)
 
+    def test_colab_warm_probe_timeout_raises_disconnected_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            pid = "33333333-3333-4333-8333-333333333333"
+            (data_dir / "profiles" / pid).mkdir(parents=True)
+            spec = {"title": "T", "blocks": [{"kind": "text", "text": "Hi"}]}
+            profile = {"id": pid, "name": "Test"}
+
+            def fake_run(cmd, **kwargs):
+                if "probe_warm.py" in str(cmd):
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 45))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                patch.object(render_handwriting.shutil, "which", return_value="/usr/bin/colab"),
+                patch.object(render_handwriting.subprocess, "run", side_effect=fake_run),
+            ):
+                with self.assertRaisesRegex(RuntimeError, r"timed out.*warm probe.*disconnected"):
+                    render_handwriting._render_via_colab(
+                        spec=spec,
+                        profile=profile,
+                        data_dir=data_dir,
+                        out_dir=root / "out",
+                        stem="test",
+                        formats=["png"],
+                        scale=2.0,
+                        seed=42,
+                        gpu="T4",
+                        session_name="nh-oci",
+                        show_progress=False,
+                    )
+
+    def test_colab_manager_timeout_recovery_elapsed_and_nonblocking_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = colab_manager.ColabRenderManager(
+                repo_root=root,
+                python_bin=sys.executable,
+                data_dir=root / "data",
+                session_name="nh-oci",
+                idle_minutes=30,
+            )
+            self.assertEqual(mgr.colab_timeout, 600)
+            spec = {"title": "T", "blocks": [{"kind": "text", "text": "Hi"}]}
+
+            # 1. Timeout error triggers single session recycle & retry
+            attempts = [0]
+            seen_cmds = []
+
+            def fake_run(cmd, timeout=120):
+                seen_cmds.append(cmd)
+                if "sessions" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="nh-oci\n", stderr="")
+                if "stop" in cmd or "new" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="Command timed out after 45s (disconnected)")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps({"pages": 1, "strokes": 3, "warnings": [], "outputs": {"png": [], "pdf": None, "slate": None}}),
+                    stderr="",
+                )
+
+            with (
+                patch.object(mgr, "_colab_bin", return_value="/usr/bin/colab"),
+                patch.object(mgr, "_run", side_effect=fake_run),
+            ):
+                res = mgr.render_spec(spec, out_dir=root / "out1")
+            self.assertEqual(res["pages"], 1)
+            self.assertEqual(attempts[0], 2)
+            self.assertTrue(any("stop" in c for c in seen_cmds))
+            self.assertTrue(any("new" in c for c in seen_cmds))
+            self.assertIsNone(mgr.status()["render_elapsed_sec"])
+
+            # 2. cancel_render and stop_session do not deadlock while a subprocess is active
+            errors: list[Exception] = []
+            started = threading.Event()
+
+            orig_invoke = mgr._invoke_cli
+
+            def slow_invoke(spec_path, out_dir, paper_theme, fast):
+                started.set()
+                return mgr._run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=60)
+
+            def worker():
+                try:
+                    mgr.render_spec(spec, out_dir=root / "out2")
+                except Exception as exc:
+                    errors.append(exc)
+
+            with (
+                patch.object(mgr, "_colab_bin", return_value="/usr/bin/colab"),
+                patch.object(mgr, "ensure_session", return_value=None),
+                patch.object(mgr, "_invoke_cli", side_effect=slow_invoke),
+            ):
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                self.assertTrue(started.wait(timeout=5.0))
+                # Wait briefly for Popen to register in _active_proc
+                deadline = time.monotonic() + 3.0
+                while mgr._active_proc is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertIsNotNone(mgr._active_proc)
+                st = mgr.status()
+                self.assertTrue(st["rendering"])
+                self.assertIsNotNone(st["render_elapsed_sec"])
+                self.assertTrue(mgr.cancel_render())
+                t.join(timeout=5.0)
+                self.assertFalse(t.is_alive())
+
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], colab_manager.ColabRenderCancelledError)
+            self.assertFalse(mgr.status()["rendering"])
+            self.assertIsNone(mgr.status()["render_elapsed_sec"])
+            self.assertNotEqual(orig_invoke, None)
+
+            # 3. stop_session cancels active render without deadlocking on _lock
+            started2 = threading.Event()
+            errors2: list[Exception] = []
+
+            def worker2():
+                try:
+                    mgr.render_spec(spec, out_dir=root / "out3")
+                except Exception as exc:
+                    errors2.append(exc)
+
+            def slow_invoke2(spec_path, out_dir, paper_theme, fast):
+                started2.set()
+                return mgr._run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=60)
+
+            with (
+                patch.object(mgr, "_colab_bin", return_value="/usr/bin/colab"),
+                patch.object(mgr, "ensure_session", return_value=None),
+                patch.object(mgr, "_invoke_cli", side_effect=slow_invoke2),
+                patch.object(mgr, "_stop_session_unlocked", return_value=True),
+            ):
+                t2 = threading.Thread(target=worker2, daemon=True)
+                t2.start()
+                self.assertTrue(started2.wait(timeout=5.0))
+                deadline = time.monotonic() + 3.0
+                while mgr._active_proc is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                stop_done = threading.Event()
+                stop_result = []
+
+                def do_stop():
+                    stop_result.append(mgr.stop_session())
+                    stop_done.set()
+
+                ts = threading.Thread(target=do_stop, daemon=True)
+                ts.start()
+                self.assertTrue(stop_done.wait(timeout=5.0))
+                self.assertEqual(stop_result, [True])
+                t2.join(timeout=5.0)
+                self.assertFalse(t2.is_alive())
+            self.assertEqual(len(errors2), 1)
+            self.assertIsInstance(errors2[0], colab_manager.ColabRenderCancelledError)
+
+    def test_status_queries_during_render_cancel_and_revise_buttons(self):
+        self.assertTrue(telegram_bot._is_render_status_query("is it done yet?"))
+        self.assertTrue(telegram_bot._is_render_status_query("udah selesai?"))
+        self.assertTrue(telegram_bot._is_render_status_query("masih lama?"))
+        self.assertFalse(telegram_bot._is_render_status_query("make section 2 shorter"))
+        self.assertFalse(telegram_bot._is_render_status_query("ubah jadi lebih panjang"))
+
+        class FakeColab:
+            def __init__(self):
+                self.rendering = True
+                self.cancelled = 0
+
+            def status(self):
+                return {
+                    "session_name": "nh-oci",
+                    "active": True,
+                    "rendering": self.rendering,
+                    "idle_remaining_min": None,
+                    "render_elapsed_sec": 125 if self.rendering else None,
+                }
+
+            def cancel_render(self):
+                if not self.rendering:
+                    return False
+                self.cancelled += 1
+                self.rendering = False
+                return True
+
+        class ExpiredCallbackTG(FakeTelegram):
+            def answer_callback(self, callback_id, text=""):
+                raise RuntimeError("HTTP 400: query is too old")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tg = ExpiredCallbackTG()
+            colab = FakeColab()
+            bot = telegram_bot.HandwritingBot(
+                tg=tg,
+                allowed_chat_id="12345",
+                gemini_api_key="key",
+                data_dir=root / "data",
+                state_dir=root / "state",
+                colab_manager=colab,
+            )
+            base_spec = {
+                "title": "Demo",
+                "blocks": [
+                    {"kind": "text", "text": "2902578396 Timothy Sebastian Darmawan"},
+                    {"kind": "text", "text": " ".join(["kata"] * 96)},
+                ],
+            }
+            bot._save_draft(base_spec)
+
+            # 1. Status queries during render must NOT invoke revise_spec
+            with patch.object(telegram_bot, "revise_spec", side_effect=AssertionError("Must not revise")):
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "is it done yet?"}})
+                self.assertIn("Still rendering", tg.messages[-1][1])
+                self.assertIn("2m 5s", tg.messages[-1][1])
+                self.assertEqual(tg.messages[-1][2]["inline_keyboard"][0][0]["callback_data"], "cancel_render")
+
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "udah selesai?"}})
+                self.assertIn("Still rendering", tg.messages[-1][1])
+
+            # 2. Genuine revision prompt during render still calls revise_spec
+            with patch.object(telegram_bot, "revise_spec", return_value=base_spec) as mock_rev:
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "make section 2 shorter"}})
+            mock_rev.assert_called_once()
+
+            # 3. /status shows elapsed and Cancel Render button
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/status"}})
+            self.assertIn("rendering (2m 5s elapsed)", tg.messages[-1][1])
+            self.assertEqual(tg.messages[-1][2]["inline_keyboard"][0][0]["callback_data"], "cancel_render")
+
+            # 4. /cancel during render cancels render but preserves draft
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/cancel"}})
+            self.assertEqual(colab.cancelled, 1)
+            self.assertIn("still saved", tg.messages[-1][1])
+            self.assertIsNotNone(bot._load_draft())
+
+            # 5. cancel_render callback works even when answer_callback raises HTTP 400
+            colab.rendering = True
+            bot.handle_update({
+                "callback_query": {
+                    "id": "cb_cancel",
+                    "data": "cancel_render",
+                    "message": {"chat": {"id": 12345}},
+                }
+            })
+            self.assertEqual(colab.cancelled, 2)
+            self.assertIsNotNone(bot._load_draft())
+
+            # 6. revise:shorter and revise:longer survive expired callback, send chat status, pass word targets, and report delta
+            short_spec = {"title": "Demo", "blocks": [{"kind": "text", "text": " ".join(["kata"] * 65)}]}
+            long_spec = {"title": "Demo", "blocks": [{"kind": "text", "text": " ".join(["kata"] * 135)}]}
+            seen_instructions = []
+
+            def fake_rev(_k, _cur, instruction, **_kw):
+                seen_instructions.append(instruction)
+                return short_spec if len(seen_instructions) == 1 else long_spec
+
+            before_count = len(tg.messages)
+            with patch.object(telegram_bot, "revise_spec", side_effect=fake_rev):
+                bot.handle_update({
+                    "callback_query": {
+                        "id": "cb_short",
+                        "data": "revise:shorter",
+                        "message": {"chat": {"id": 12345}},
+                    }
+                })
+                bot.handle_update({
+                    "callback_query": {
+                        "id": "cb_long",
+                        "data": "revise:longer",
+                        "message": {"chat": {"id": 12345}},
+                    }
+                })
+
+            new_msgs = [m[1] for m in tg.messages[before_count:]]
+            self.assertEqual(new_msgs[0], "Making draft shorter...")
+            self.assertIn("Shortened (~100 -> ~65 words)", new_msgs[1])
+            self.assertEqual(new_msgs[2], "Adding more detail to draft...")
+            self.assertIn("Expanded (~65 -> ~135 words)", new_msgs[3])
+            self.assertIn("about 65 words", seen_instructions[0])
+            self.assertIn("about 105 words", seen_instructions[1])
+
 
 if __name__ == "__main__":
     unittest.main()
