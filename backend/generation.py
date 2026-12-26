@@ -671,8 +671,15 @@ class Builder:
         base_cands=_baseline_strokes(non_tiny,lambda s:s['maxy'])
         med_bottom=statistics.median(s['maxy'] for s in base_cands)
         if is_single_word and len(content)>=2 and len(stroke_meta)>=2 and span_x>1.0:
-            desc_xs=[(i+0.5)/len(content) for i,c in enumerate(content) if c in 'gjpqyJ']
-            desc_tol=min(0.11,max(0.06,0.75/max(1,len(content))))
+            _cw=[0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else (1.15 if c.isupper() else 1.0)) for c in content]
+            _ctot=sum(_cw) or 1.0
+            _cacc=0.0
+            desc_xs=[]
+            for c,w in zip(content,_cw):
+                if c in 'gjpqyJ':
+                    desc_xs.append((_cacc+0.5*w)/_ctot)
+                _cacc+=w
+            desc_tol=min(0.28,max(0.08,0.78/max(1,len(content))))
             has_quotes=("'" in content or '"' in content)
             is_aux_list=[
                 (s['h']<0.28*core_h)
@@ -700,6 +707,26 @@ class Builder:
                         ov=min(best_s['maxx'],os_['maxx'])-max(best_s['minx'],os_['minx'])
                         if ov>=0.25*min(max(0.05,best_s['maxx']-best_s['minx']),max(0.05,os_['maxx']-os_['minx'])):
                             protected_desc.add(oi)
+            # Also protect unclaimed deep descender stems & 2-stroke 'p' stems touching an upper bowl on their right.
+            if desc_xs:
+                for idx_s,(s,is_aux) in enumerate(zip(stroke_meta,is_aux_list)):
+                    if is_aux or idx_s in protected_desc:
+                        continue
+                    s_h=max(0.05,s['maxy']-s['miny'])
+                    if 'p' in content and s['maxy']>med_bottom+0.18*core_h and (s['maxx']-s['minx'])<=0.48*core_h:
+                        has_upper_bowl=any(
+                            bi!=idx_s and not b_aux
+                            and b['maxy']<=med_bottom+0.25*core_h
+                            and b['miny']<=s['miny']+0.40*s_h
+                            and b['maxy']<s['maxy']-0.22*s_h
+                            and b['maxx']>=s['minx']
+                            and _clusters_touch({**s,'indices':[idx_s]},{**b,'indices':[bi]},positions,0.22*core_h)
+                            for bi,(b,b_aux) in enumerate(zip(stroke_meta,is_aux_list))
+                        )
+                        if has_upper_bowl:
+                            protected_desc.add(idx_s)
+                    elif len(protected_desc)<len(desc_xs) and s['maxy']>med_bottom+0.24*core_h:
+                        protected_desc.add(idx_s)
             shifts=[0.0]*len(stroke_meta)
             for idx_s,(s,is_aux) in enumerate(zip(stroke_meta,is_aux_list)):
                 if is_aux:
@@ -708,9 +735,20 @@ class Builder:
                     has_base_parent=any(
                         bi!=idx_s and not b_aux
                         and b['maxy']>=med_bottom-0.22*core_h
-                        and b['miny']<=s['maxy']-0.15*core_h
-                        and b['minx']-0.22*core_h<=s['maxx']
-                        and b['maxx']+0.22*core_h>=s['minx']
+                        and (
+                            (
+                                b['miny']<=s['maxy']-0.15*core_h
+                                and b['minx']-0.22*core_h<=s['maxx']
+                                and b['maxx']+0.22*core_h>=s['minx']
+                            )
+                            or (
+                                _clusters_touch({**s,'indices':[idx_s]},{**b,'indices':[bi]},positions,0.24*core_h)
+                                and (
+                                    (b['maxx']-b['minx'])<=0.55*core_h
+                                    or s['maxy']<=b['miny']+0.30*core_h
+                                )
+                            )
+                        )
                         for bi,(b,b_aux) in enumerate(zip(stroke_meta,is_aux_list))
                     )
                     if not has_base_parent:
@@ -1115,7 +1153,11 @@ class Builder:
                     if m['w']<0.22*core_w:
                         strict_in=(m['minx']>=prev_cl['minx']+0.08*prev_cl['w'] and m['maxx']<=prev_cl['maxx']-0.08*prev_cl['w'])
                         both_narrow=(prev_cl['w']<0.22*core_w and overlap>=0.45*min(prev_cl['w'],max(0.05,m['w'])))
-                        same_char=(strict_in or both_narrow)
+                        left_stem_touch=(
+                            m['minx']<=prev_cl['minx']+0.22*core_w
+                            and _clusters_touch(prev_cl,{**m,'indices':[m['idx']]},positions,0.18*core_w)
+                        )
+                        same_char=(strict_in or both_narrow or left_stem_touch)
                     else:
                         contained=(m['minx']>=prev_cl['minx']-0.02*core_w and m['maxx']<=prev_cl['maxx']+0.02*core_w)
                         upper_bowl=(
@@ -1244,6 +1286,33 @@ class Builder:
                         c1['maxx']=max(c1['maxx'],c2['maxx'])
                         c1['w']=max(0.05,c1['maxx']-c1['minx'])
                         w_cl.pop(best_k+1)
+                elif content[0].isupper() and len(w_cl)>=2:
+                    n_alpha_word=len([c for c in content if c.isalpha()])
+                    cap_merges=0
+                    while cap_merges<2 and len(w_cl)>=2:
+                        c0,c1=w_cl[0],w_cl[1]
+                        cap_ref_h=max(core_w,c0['body_maxy']-c0['body_miny'])
+                        comb_w=max(c0['maxx'],c1['maxx'])-min(c0['minx'],c1['minx'])
+                        if not (content[0] in 'KBDPRYXHEFATI' or len(w_cl)>n_alpha_word):
+                            break
+                        if comb_w>1.20*cap_ref_h:
+                            break
+                        if not _clusters_touch(c0,c1,positions,0.16*cap_ref_h):
+                            break
+                        med_bl_w=statistics.median(cl['body_maxy'] for cl in w_cl)
+                        is_stem_left=(c0['w']<=0.45*cap_ref_h)
+                        is_upper_arm=(c1['body_maxy']<max(c0['body_maxy'],med_bl_w)-0.16*core_w)
+                        is_kxy_extra=(content[0] in 'KXY' and len(w_cl)>n_alpha_word)
+                        if not (is_stem_left or is_upper_arm or is_kxy_extra):
+                            break
+                        c0['indices'].extend(c1['indices'])
+                        c0['body_miny']=min(c0['body_miny'],c1['body_miny'])
+                        c0['body_maxy']=max(c0['body_maxy'],c1['body_maxy'])
+                        c0['minx']=min(c0['minx'],c1['minx'])
+                        c0['maxx']=max(c0['maxx'],c1['maxx'])
+                        c0['w']=max(0.05,c0['maxx']-c0['minx'])
+                        w_cl.pop(1)
+                        cap_merges+=1
                 # Deadband-preserving soft per-cluster x-height harmonization
                 def _cl_box(cl):
                     c_pts=[p for idx_s in cl['indices'] for p in positions[idx_s]]
@@ -2084,7 +2153,7 @@ class Builder:
                     break
                 next_num=extract_item_number(raw_paras[p_idx])
                 if next_num is not None and active_num is not None and next_num!=active_num:
-                    self.y+=min(2,k_empty)*spacing
+                    self.y+=min(1,k_empty)*spacing
                     active_num=next_num
                 elif active_num is not None:
                     pass
@@ -2935,7 +3004,7 @@ class Builder:
                 band_num=block_item_number(first_b,has_numbered_headings)
                 if b_idx>0 and self.y>74.0:
                     if band_num is not None and active_num is not None and band_num!=active_num:
-                        extra_bl=1 if mode=='compact' else 2
+                        extra_bl=1
                     elif (band_num is not None and active_num is None) or (first_b['kind']=='heading' and prev_band_kind is not None):
                         extra_bl=1
                     else:
@@ -2944,11 +3013,11 @@ class Builder:
                         if is_lined:
                             snapped_y=74+math.ceil(max(0,self.y-74)/rule)*rule
                             target_y=snapped_y+extra_bl*rule
-                            max_y=prev_band_y+min(3,extra_bl+1)*rule if prev_band_page==len(self.pages)-1 else target_y
+                            max_y=prev_band_y+min(2,extra_bl+1)*rule if prev_band_page==len(self.pages)-1 else target_y
                             self.y=min(target_y,max(snapped_y,max_y))
                         else:
                             target_y=self.y+extra_bl*body_step
-                            max_y=prev_band_y+min(3,extra_bl+1)*body_step if prev_band_page==len(self.pages)-1 else target_y
+                            max_y=prev_band_y+min(2,extra_bl+1)*body_step if prev_band_page==len(self.pages)-1 else target_y
                             self.y=min(target_y,max(self.y,max_y))
                     elif not is_lined:
                         padded_prev=prev_band_kind in ('math','plot','table','diagram')

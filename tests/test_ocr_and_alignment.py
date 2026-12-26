@@ -1843,6 +1843,164 @@ class OcrAndAlignmentTests(unittest.TestCase):
             hs = [max(p[1] for p in st) - min(p[1] for p in st) for st in out_clim]
             self.assertGreaterEqual(hs[0], 0.85 * statistics.median(hs))
 
+    def test_cap_ki_guards_serifed_allcaps_and_multistroke_alignment(self):
+        import statistics
+        from types import SimpleNamespace
+        from backend.ocr_verifier import _cap_glyph_i_penalty, _cap_glyph_k_penalty
+
+        # 1. K guard: reject stemless 人-shaped K, accept clean 2-stroke and 3-stroke K
+        broken_k = [[(0.0, 6.0), (1.8, 0.5), (3.6, 6.0)], [(1.8, 0.5), (4.0, 0.2)]]
+        good_k3 = [[(0.0, 0.0), (0.0, 6.0)], [(0.2, 3.2), (3.4, 0.2)], [(0.8, 2.8), (3.6, 5.9)]]
+        good_k2 = [[(0.0, 0.0), (0.0, 6.0)], [(3.5, 0.2), (0.2, 3.0), (3.6, 6.0)]]
+        self.assertGreater(_cap_glyph_k_penalty(broken_k), 1.5)
+        self.assertEqual(_cap_glyph_k_penalty(good_k3), 0.0)
+        self.assertEqual(_cap_glyph_k_penalty(good_k2), 0.0)
+
+        # 2. I guard: reject '/', '}', middle-crossed, and half-serif I; accept serifed and straight I
+        slash_i = [[(0.0, 6.0), (2.4, 0.0)]]
+        brace_i = [[(0.5, 0.0), (2.1, 1.5), (0.6, 3.0), (2.2, 4.5), (0.5, 6.0)]]
+        mid_cross_i = [[(1.2, 0.0), (1.2, 6.0)], [(0.0, 3.0), (2.4, 3.0)]]
+        half_serif_i = [[(1.2, 0.0), (1.2, 6.0)], [(0.0, 0.2), (2.4, 0.2)]]
+        good_i_serif = [[(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)]]
+        good_i_plain = [[(0.2, 0.0), (0.2, 6.0)]]
+        self.assertGreater(_cap_glyph_i_penalty(slash_i), 1.5)
+        self.assertGreater(_cap_glyph_i_penalty(brace_i), 1.5)
+        self.assertGreater(_cap_glyph_i_penalty(mid_cross_i), 1.5)
+        self.assertGreater(_cap_glyph_i_penalty(half_serif_i), 0.8)
+        self.assertEqual(_cap_glyph_i_penalty(good_i_serif), 0.0)
+        self.assertEqual(_cap_glyph_i_penalty(good_i_plain), 0.0)
+
+        # 3. Serifed I inside CLIMBING and STAIRS stitched via _stitch_allcaps_letters gets clean neatness
+        def _glyph_rows(ch):
+            if ch == 'C':
+                return _strokes_to_deltas([[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.4)]])
+            if ch == 'L':
+                return _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0), (3.0, 6.0)]])
+            if ch == 'I':
+                return _strokes_to_deltas([[(0.0, 0.2), (2.4, 0.2)], [(1.2, 0.2), (1.2, 5.8)], [(0.0, 5.8), (2.4, 5.8)]])
+            if ch == 'M':
+                return _strokes_to_deltas([[(0.0, 6.0), (0.0, 0.0), (2.0, 3.2), (4.0, 0.0), (4.0, 6.0)]])
+            if ch == 'B':
+                return _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (2.8, 1.4), (0.0, 3.0), (3.0, 4.5), (0.0, 6.0)]])
+            if ch == 'N':
+                return _strokes_to_deltas([[(0.0, 6.0), (0.0, 0.0), (3.2, 6.0), (3.2, 0.0)]])
+            if ch == 'G':
+                return _strokes_to_deltas([[(3.2, 0.6), (1.4, 0.0), (0.0, 3.0), (1.4, 6.0), (3.2, 5.0), (3.2, 3.2), (1.8, 3.2)]])
+            if ch == 'S':
+                return _strokes_to_deltas([[(3.0, 0.8), (1.4, 0.0), (0.2, 1.5), (2.8, 4.2), (1.4, 6.0), (0.0, 5.0)]])
+            if ch == 'T':
+                return _strokes_to_deltas([[(0.0, 0.2), (3.2, 0.2)], [(1.6, 0.2), (1.6, 6.0)]])
+            if ch == 'A':
+                return _strokes_to_deltas([[(0.0, 6.0), (1.6, 0.0), (3.2, 6.0)], [(0.7, 3.7), (2.5, 3.7)]])
+            if ch == 'R':
+                return _strokes_to_deltas([[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.0), (2.8, 1.5), (0.0, 3.2), (3.0, 6.0)]])
+            raise ValueError(ch)
+
+        for word in ('CLIMBING', 'STAIRS'):
+            stitched = PersonalStrokePen._stitch_allcaps_letters([(c, _glyph_rows(c)) for c in word], seed=42)
+            self.assertIsNotNone(stitched)
+            self.assertGreaterEqual(stroke_neatness_score(stitched, word), -0.60)
+
+        # 4. _neural_aligned preserves 3-stroke initial K (upper arm stays high & attached) and 3-stroke Y
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignK')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 24}, 'blocks': [{'kind': 'text', 'text': 'Kasus'}]})
+            b = Builder(store, profile, spec, seed=7)
+            b.rng = random.Random(7)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+            # 3-stroke K (with upper arm slightly left of stem like real Kasus) + 'asus'
+            kasus_raw = _strokes_to_deltas([
+                [(-0.04, 0.0), (0.10, 6.2)],                                 # stem |
+                [(-0.14, 3.6), (2.90, 0.8)],                                 # upper arm /
+                [(0.95, 3.3), (3.20, 6.2)],                                  # lower leg \
+                [(5.2, 4.1), (4.0, 4.6), (4.2, 6.0), (5.3, 5.2), (5.4, 6.0)], # a
+                [(7.0, 4.1), (6.0, 4.5), (7.0, 5.5), (6.0, 6.0)],            # s
+                [(7.8, 4.2), (7.8, 5.9), (9.0, 5.9), (9.0, 4.2)],            # u
+                [(10.6, 4.1), (9.6, 4.5), (10.6, 5.5), (9.6, 6.0)],          # s
+            ])
+            b._run_pen = lambda content, seed, cb: kasus_raw
+            out_k, _, k_bl = b._neural_aligned('Kasus', 18.0, row_spacing=28.0)
+            k_stem = out_k[0]
+            k_arm = out_k[1]
+            k_h = max(p[1] for p in k_stem) - min(p[1] for p in k_stem)
+            self.assertLess(max(p[1] for p in k_arm), k_bl - 0.25 * k_h)
+            self.assertLess(min(p[0] for p in k_arm), max(p[0] for p in k_stem) + 1.5)
+
+            # 3-stroke Y in all-caps BINARY: upper arms stay in upper half
+            bin_raw = _strokes_to_deltas([
+                [(0.0, 0.4), (0.0, 6.0)], [(0.0, 0.4), (2.4, 1.8), (0.0, 3.1), (2.6, 4.6), (0.0, 6.0)],  # B
+                [(3.5, 0.4), (5.7, 0.4)], [(4.6, 0.4), (4.6, 5.9)], [(3.5, 5.9), (5.7, 5.9)],            # I
+                [(6.7, 6.0), (6.7, 0.4), (9.9, 6.0), (9.9, 0.4)],                                        # N
+                [(11.0, 6.0), (12.6, 0.4), (14.2, 6.0)], [(11.6, 3.8), (13.6, 3.8)],                     # A
+                [(15.3, 0.4), (15.3, 6.0)], [(15.3, 0.4), (18.0, 1.8), (15.3, 3.3), (18.2, 6.0)],        # R
+                [(19.5, 0.4), (21.0, 3.0)], [(22.5, 0.4), (21.0, 3.0)], [(21.0, 3.0), (21.0, 6.0)],      # Y
+            ])
+            b._run_pen = lambda content, seed, cb: bin_raw
+            out_bin, _, bin_bl = b._neural_aligned('BINARY', 18.0, row_spacing=28.0)
+            y_left_arm = out_bin[10]
+            y_stem = out_bin[12]
+            y_h = max(p[1] for p in y_stem) - min(p[1] for p in y_left_arm)
+            self.assertLess(max(p[1] for p in y_left_arm), bin_bl - 0.30 * y_h)
+            self.assertGreater(min(p[0] for p in y_stem) - max(p[0] for p in out_bin[9]), 0.5)
+
+    def test_lower_p_vs_b_guard_and_pass2a_descender_protection(self):
+        from types import SimpleNamespace
+        from backend.ocr_verifier import _lower_p_penalty
+
+        # 1. _lower_p_penalty rejects b-like p (tall stem above bottom bowl), accepts clean 1- & 2-stroke p
+        b_like_p = [[(0.0, 0.0), (0.0, 6.0)], [(0.0, 3.2), (2.2, 4.5), (0.0, 5.9)]]
+        good_p2 = [[(0.0, 0.0), (0.0, 6.0)], [(0.0, 0.2), (2.2, 1.5), (0.0, 3.0)]]
+        good_p1 = [[(0.0, 6.0), (0.0, 0.0), (2.2, 1.4), (0.0, 3.0)]]
+        self.assertGreater(_lower_p_penalty(b_like_p), 1.5)
+        self.assertEqual(_lower_p_penalty(good_p2), 0.0)
+        self.assertEqual(_lower_p_penalty(good_p1), 0.0)
+
+        # 2. _neural_aligned preserves 'p' as a true descender (never pushed up into 'b') in Up, dp, and pre
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            profile = references.new_profile(store, 'AlignP')
+            spec = page_spec({'title': 'Test', 'paper': {'style': 'lined', 'spacing': 28}, 'blocks': [{'kind': 'heading', 'text': 'Up'}]})
+            b = Builder(store, profile, spec, seed=9)
+            b.rng = random.Random(9)
+            b.personal_pen = SimpleNamespace(is_luhman=True, unit_height=8.64)
+
+            # Up (heading height 26.1, matching Bottom-Up where stem previously shoved up above bowl -> Ub!)
+            up_raw = _strokes_to_deltas([
+                [(0.0, -0.5), (0.1, 5.5), (2.4, 5.5), (4.0, -0.5)],   # U
+                [(5.7, 3.0), (5.9, 10.2)],                             # p stem (u_stem ~ 0.90!)
+                [(5.5, 4.4), (6.8, 5.2), (5.5, 6.9)],                  # p bowl
+            ])
+            b._run_pen = lambda content, seed, cb: up_raw
+            out_up, _, up_bl = b._neural_aligned('Up', 26.1, row_spacing=28.0)
+            p_stem_miny, p_stem_maxy = min(p[1] for p in out_up[1]), max(p[1] for p in out_up[1])
+            p_bowl_miny = min(p[1] for p in out_up[2])
+            self.assertGreater(p_stem_maxy, up_bl + 1.5)
+            self.assertLessEqual(p_bowl_miny - p_stem_miny, 0.30 * (p_stem_maxy - p_stem_miny))
+
+            # pre (stem at left edge u_stem ~ 0.02!)
+            pre_raw = _strokes_to_deltas([
+                [(0.1, 0.0), (0.1, 7.6)],                              # p stem
+                [(0.1, 0.1), (2.2, 1.5), (0.1, 3.3)],                  # p bowl
+                [(3.2, 3.4), (3.4, 0.3), (4.6, 0.5)],                  # r
+                [(5.2, 2.0), (6.8, 1.2), (5.2, 0.6), (5.2, 3.4), (6.9, 3.1)],  # e
+            ])
+            b._run_pen = lambda content, seed, cb: pre_raw
+            out_pre, _, pre_bl = b._neural_aligned('pre', 18.0, row_spacing=28.0)
+            self.assertGreater(max(p[1] for p in out_pre[0]), pre_bl + 1.5)
+            self.assertGreaterEqual(min(p[1] for p in out_pre[0]), min(p[1] for p in out_pre[1]) - 2.0)
+
+            # dp (2-char descender protection)
+            dp_raw = _strokes_to_deltas([
+                [(1.5, 4.0), (0.0, 5.2), (1.5, 6.2), (1.6, 0.2), (1.6, 6.3)],  # d
+                [(2.7, 3.5), (2.7, 10.0)],                                     # p stem
+                [(2.7, 3.7), (4.2, 4.8), (2.7, 6.3)],                          # p bowl
+            ])
+            b._run_pen = lambda content, seed, cb: dp_raw
+            out_dp, _, dp_bl = b._neural_aligned('dp', 18.0, row_spacing=28.0)
+            self.assertGreater(max(p[1] for p in out_dp[1]), dp_bl + 1.5)
+            self.assertGreaterEqual(min(p[1] for p in out_dp[1]), min(p[1] for p in out_dp[2]) - 2.0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,6 +2,7 @@
 import contextlib
 import math
 import os
+import random
 from pathlib import Path
 
 from . import ocr_verifier
@@ -282,6 +283,57 @@ class PersonalStrokePen:
         right_adj[0, 1] = dy0
         right_adj[0, 2] = 1.0
         return np.concatenate([left_rows, right_adj], axis=0)
+
+    @classmethod
+    def _stitch_allcaps_letters(cls, parts: list[tuple[str, object]], seed: int):
+        """Stitch single-capital glyphs into a uniform, level, openly spaced all-caps word."""
+        import numpy as np
+
+        rng = random.Random(seed)
+        cap_h = 5.4
+        target_bl = 6.0
+        polys_all: list[list[tuple[float, float]]] = []
+        cur_x = 0.0
+        prev_ch = ''
+
+        for idx, (ch, arr) in enumerate(parts):
+            cleaned = cls._strip_leading_dot_rows(arr)
+            pos, _, _, _, _, _ = cls._decode_polylines(cleaned)
+            if not pos:
+                return None
+            pts = [p for st in pos for p in st]
+            minx, maxx = min(p[0] for p in pts), max(p[0] for p in pts)
+            miny, maxy = min(p[1] for p in pts), max(p[1] for p in pts)
+            raw_h = max(0.3, maxy - miny)
+            raw_w = max(0.2, maxx - minx)
+            if ch == 'J':
+                tgt_h = cap_h * 1.18 * rng.uniform(0.97, 1.03)
+                sc = tgt_h / raw_h
+                ch_base_y = miny + 0.68 * raw_h
+            else:
+                tgt_h = cap_h * rng.uniform(0.96, 1.04)
+                sc = tgt_h / raw_h
+                ch_base_y = maxy
+            if idx > 0:
+                near_i = (ch == 'I' or prev_ch == 'I')
+                cur_x += cap_h * rng.uniform(0.21, 0.26) if near_i else cap_h * rng.uniform(0.17, 0.22)
+            slant = rng.uniform(-0.014, 0.014)
+            for st in pos:
+                polys_all.append([
+                    (cur_x + (px - minx) * sc + slant * (target_bl - (target_bl + (py - ch_base_y) * sc)),
+                     target_bl + (py - ch_base_y) * sc)
+                    for px, py in st
+                ])
+            cur_x += raw_w * sc
+            prev_ch = ch
+
+        rows = []
+        px_prev, py_prev = 0.0, 0.0
+        for st in polys_all:
+            for i_p, (nx, ny) in enumerate(st):
+                rows.append([nx - px_prev, -(ny - py_prev), 1.0 if i_p == 0 else 0.0])
+                px_prev, py_prev = nx, ny
+        return np.array(rows, dtype=np.float32) if len(rows) >= 4 else None
 
     @staticmethod
     def _split_point(text: str) -> tuple[str, str]:
@@ -572,16 +624,52 @@ class PersonalStrokePen:
                     passing_all.append((rk, ver, rows))
             is_num_text = len(text) >= 2 and any(c.isdigit() for c in text) and all(c in '0123456789.-,' for c in text)
             is_caps_text = not is_num_text and is_all_caps_word(text)
-            strict_clean = is_num_text or is_caps_text
+            is_single_cap = len(text) == 1 and text.isupper()
+            strict_clean = is_num_text or is_caps_text or is_single_cap
             clean1 = [t for t in passing_all if t[1].get('clean_pass')]
             if clean1:
                 if _depth == 0:
                     self.stats['r1_pass'] += 1
                 return max(clean1, key=lambda t: t[0])[2]
             if fast_mode and not strict_clean and passing_all:
-                if _depth == 0:
-                    self.stats['r1_pass'] += 1
-                return max(passing_all, key=lambda t: t[0])[2]
+                best_p_rk, best_p_ver, best_p_rows = max(passing_all, key=lambda t: t[0])
+                if not (text.startswith('K') and len(text) >= 2 and best_p_ver.get('neatness', 0.0) < -1.35):
+                    if _depth == 0:
+                        self.stats['r1_pass'] += 1
+                    return best_p_rows
+
+            def _try_allcaps_stitch():
+                nonlocal best_rows, best_ver, best_rank
+                best_st = None
+                for attempt_off in (52103, 52103 + 17011):
+                    parts = []
+                    for ch_i, ch in enumerate(text):
+                        ch_style = (base_idx + ch_i + (0 if attempt_off == 52103 else 1)) % max(1, len(self.styles))
+                        ch_rows = self._write_luhman(
+                            ch, seed + attempt_off + ch_i * 1307, cancel=cancel, progress=None,
+                            style_index=ch_style, _depth=1,
+                        )
+                        parts.append((ch, ch_rows))
+                    stitched = self._stitch_allcaps_letters(parts, seed=seed + attempt_off)
+                    if stitched is None:
+                        continue
+                    st_ver = verifier.verify_batch([stitched], text)[0]
+                    st_rk = _rank(0.0, st_ver)
+                    if st_ver.get('clean_pass'):
+                        return stitched, True
+                    if st_ver['passed'] and (best_st is None or st_rk > best_st[0]):
+                        best_st = (st_rk, stitched)
+                    if st_rk > best_rank:
+                        best_rows, best_ver, best_rank = stitched, st_ver, st_rk
+                if best_st is not None:
+                    return best_st[1], True
+                return None, False
+
+            if is_caps_text and _depth == 0 and len(text) >= 4 and fast_mode:
+                st_rows, st_ok = _try_allcaps_stitch()
+                if st_ok:
+                    self.stats['r3_split_pass'] += 1
+                    return st_rows
 
             # Round 2: B=4 adaptive steps_mult + sharper CFG + shifted style anchor
             pred_lens = [len(v['pred']) for v in vers1 if v['pred']]
@@ -604,6 +692,12 @@ class PersonalStrokePen:
                     best_rows, best_ver, best_rank = rows, ver, rk
                 if ver['passed']:
                     passing_all.append((rk, ver, rows))
+            clean_after_r2 = [t for t in passing_all if t[1].get('clean_pass')]
+            if is_caps_text and _depth == 0 and len(text) >= 4 and not clean_after_r2:
+                st_rows, st_ok = _try_allcaps_stitch()
+                if st_ok:
+                    self.stats['r3_split_pass'] += 1
+                    return st_rows
             if _depth > 0:
                 sweep_cfgs = [(2, 2.15, 1.08 if is_num_text else 1.0, 8111)]
             else:
@@ -699,12 +793,13 @@ class PersonalStrokePen:
                     r_rows = self._write_luhman(r_txt, seed + 25523 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     joined = self._stitch_subwords(l_rows, r_rows, gap=gap_sp, left_text=l_txt, right_text=r_txt)
                     j_ver = verifier.verify_batch([joined], text)[0]
-                    if j_ver['passed']:
+                    if (j_ver.get('clean_pass') if is_caps_text else j_ver['passed']):
                         if _depth == 0:
                             self.stats['r3_split_pass'] += 1
                         return joined
-                    if j_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
-                        best_rows, best_ver = joined, j_ver
+                    j_rk = _rank(0.0, j_ver)
+                    if (j_rk > best_rank) if is_caps_text else (j_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10):
+                        best_rows, best_ver, best_rank = joined, j_ver, max(best_rank, j_rk)
 
                 if len(text) >= 8:
                     i1, i2 = len(text) // 3, (2 * len(text)) // 3
@@ -717,37 +812,20 @@ class PersonalStrokePen:
                         r3, gap=0.55, left_text=parts[0] + parts[1], right_text=parts[2],
                     )
                     j3_ver = verifier.verify_batch([joined3], text)[0]
-                    if j3_ver['passed']:
+                    if (j3_ver.get('clean_pass') if is_caps_text else j3_ver['passed']):
                         if _depth == 0:
                             self.stats['r3_split_pass'] += 1
                         return joined3
-                    if j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
-                        best_rows, best_ver = joined3, j3_ver
+                    j3_rk = _rank(0.0, j3_ver)
+                    if (j3_rk > best_rank) if is_caps_text else (j3_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10):
+                        best_rows, best_ver, best_rank = joined3, j3_ver, max(best_rank, j3_rk)
 
                 # Verified single-capital stitched fallback for all-caps words when chunk splits fail clean_pass
                 if is_caps_text and _depth == 0 and len(text) >= 2:
-                    stitched = self._write_luhman(
-                        text[0], seed + 52103, cancel=cancel, progress=None,
-                        style_index=base_idx, _depth=1,
-                    )
-                    prefix_txt = text[0]
-                    for ch_i, ch in enumerate(text[1:], start=1):
-                        ch_style = (base_idx + ch_i) % max(1, len(self.styles))
-                        ch_rows = self._write_luhman(
-                            ch, seed + 52103 + ch_i * 1307, cancel=cancel, progress=None,
-                            style_index=ch_style, _depth=1,
-                        )
-                        stitched = self._stitch_subwords(
-                            stitched, ch_rows, gap=0.82, left_text=prefix_txt, right_text=ch,
-                        )
-                        prefix_txt += ch
-                    st_ver = verifier.verify_batch([stitched], text)[0]
-                    st_rk = _rank(0.0, st_ver)
-                    if st_ver['passed']:
+                    st_rows, st_ok = _try_allcaps_stitch()
+                    if st_ok:
                         self.stats['r3_split_pass'] += 1
-                        return stitched
-                    if st_rk > best_rank:
-                        best_rows, best_ver, best_rank = stitched, st_ver, st_rk
+                        return st_rows
                 if len(text) >= 9 and _depth == 0:
                     cuts = [0, len(text) // 4, len(text) // 2, (3 * len(text)) // 4, len(text)]
                     chunks4 = [text[cuts[k]:cuts[k + 1]] for k in range(4)]
@@ -959,10 +1037,14 @@ class PersonalStrokePen:
                         cands = grouped[local_i]
                         vers = verifier.verify_batch([c[0] for c in cands], w)
                         is_num_w = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
-                        strict_w = is_num_w or is_all_caps_word(w)
+                        strict_w = is_num_w or is_all_caps_word(w) or (len(w) == 1 and w.isupper())
                         clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('clean_pass')]
                         if not clean and fast_mode and not strict_w:
-                            clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
+                            cand_pass = [(_rank(attn_sc, ver), ver, rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
+                            if cand_pass:
+                                best_cp = max(cand_pass, key=lambda t: t[0])
+                                if not (w.startswith('K') and len(w) >= 2 and best_cp[1].get('neatness', 0.0) < -1.35):
+                                    clean = [(best_cp[0], best_cp[2])]
                         if clean:
                             self.stats['total'] += 1
                             self.stats['r1_pass'] += 1

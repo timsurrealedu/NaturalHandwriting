@@ -193,6 +193,133 @@ def _digit_component_slant(strokes) -> float:
     return (statistics.mean(top_x) - statistics.mean(bot_x)) / h
 
 
+def _weighted_desc_xs(text: str, charset: str = 'gjpqyJ') -> list[float]:
+    """Return width-weighted expected horizontal slot centers in [0, 1] for characters in charset."""
+    if not text:
+        return []
+    ws = [0.55 if c in "iljt1I.,!|'-" else (1.25 if c in 'mwMW' else (1.15 if c.isupper() else 1.0)) for c in text]
+    tot = sum(ws) or 1.0
+    acc = 0.0
+    out = []
+    for c, w in zip(text, ws):
+        if c in charset:
+            out.append((acc + 0.5 * w) / tot)
+        acc += w
+    return out
+
+
+def _lower_p_penalty(cl_positions) -> float:
+    """Geometric quality penalty rejecting b-like lowercase 'p' (high stem towering above lower bowl)."""
+    pts = [p for st in cl_positions for p in st]
+    if not pts:
+        return 0.0
+    p_minx = min(p[0] for p in pts)
+    p_maxx = max(p[0] for p in pts)
+    p_miny = min(p[1] for p in pts)
+    p_maxy = max(p[1] for p in pts)
+    p_w = max(0.05, p_maxx - p_minx)
+    p_h = max(0.05, p_maxy - p_miny)
+    right_ys = [p[1] for p in pts if p[0] >= p_minx + 0.40 * p_w]
+    if not right_ys:
+        return 0.0
+    bowl_miny = min(right_ys)
+    bowl_maxy = max(right_ys)
+    bowl_mid_y = 0.5 * (bowl_miny + bowl_maxy)
+    if bowl_miny > p_miny + 0.36 * p_h:
+        return 1.8
+    if bowl_mid_y > p_miny + 0.56 * p_h:
+        return 1.8
+    if (p_maxy - bowl_maxy) < 0.14 * p_h and bowl_miny > p_miny + 0.24 * p_h:
+        return 1.6
+    return 0.0
+
+
+def _cap_glyph_k_penalty(cl_positions) -> float:
+    """Geometric quality penalty for broken/warped capital K (e.g. stemless 人 shape)."""
+    pts = [p for st in cl_positions for p in st]
+    if not pts:
+        return 1.8
+    c_minx = min(p[0] for p in pts)
+    c_maxx = max(p[0] for p in pts)
+    c_miny = min(p[1] for p in pts)
+    c_maxy = max(p[1] for p in pts)
+    c_w = max(0.05, c_maxx - c_minx)
+    c_h = max(0.05, c_maxy - c_miny)
+    dense = []
+    step_len = max(0.05, 0.08 * c_h)
+    for st in cl_positions:
+        if len(st) == 1:
+            dense.append(st[0])
+            continue
+        for (ax, ay), (bx, by) in zip(st, st[1:]):
+            steps = max(2, int(max(abs(bx - ax), abs(by - ay)) / step_len) + 1)
+            for k in range(steps + 1):
+                t = k / steps
+                dense.append((ax + (bx - ax) * t, ay + (by - ay) * t))
+    left_ys = [py for px, py in dense if px <= c_minx + 0.30 * c_w]
+    if (len(left_ys) < 2
+            or (max(left_ys) - min(left_ys)) < 0.58 * c_h
+            or min(left_ys) > c_miny + 0.30 * c_h
+            or max(left_ys) < c_maxy - 0.28 * c_h):
+        return 1.8
+    has_upper_arm = any(px >= c_minx + 0.45 * c_w and py <= c_miny + 0.50 * c_h for px, py in dense)
+    has_lower_leg = any(px >= c_minx + 0.45 * c_w and py >= c_maxy - 0.44 * c_h for px, py in dense)
+    if not has_upper_arm or not has_lower_leg:
+        return 1.8
+    asp = c_w / c_h
+    if asp < 0.28:
+        return (0.28 - asp) * 4.0
+    if asp > 1.25:
+        return (asp - 1.25) * 3.5
+    return 0.0
+
+
+def _cap_glyph_i_penalty(cl_positions) -> float:
+    """Geometric quality penalty for slanted '/', curved '}', middle-crossed, or half-serif capital I."""
+    pts = [p for st in cl_positions for p in st]
+    if not pts:
+        return 1.8
+    c_minx = min(p[0] for p in pts)
+    c_maxx = max(p[0] for p in pts)
+    c_miny = min(p[1] for p in pts)
+    c_maxy = max(p[1] for p in pts)
+    c_w = max(0.05, c_maxx - c_minx)
+    c_h = max(0.05, c_maxy - c_miny)
+    if len(cl_positions) == 1 and (c_w / c_h) > 0.24:
+        return 1.8
+    stems = []
+    bars = []
+    for st in cl_positions:
+        sxs = [p[0] for p in st]
+        sys_ = [p[1] for p in st]
+        bw, bh = max(sxs) - min(sxs), max(sys_) - min(sys_)
+        if bh >= 0.45 * c_h:
+            stems.append((bh, st, min(sxs), max(sxs), min(sys_), max(sys_)))
+        elif bh < 0.32 * c_h and bw > 1.35 * max(bh, 0.02):
+            bars.append((st, min(sxs), max(sxs), min(sys_), max(sys_)))
+    if not stems:
+        return 1.8
+    stems.sort(key=lambda t: t[0], reverse=True)
+    _, stem_st, _, _, _, _ = stems[0]
+    sl = abs(_digit_component_slant([stem_st]))
+    if sl > 0.20:
+        return 1.8 + (sl - 0.20) * 4.0
+    stem_xmid = statistics.mean(p[0] for p in stem_st)
+    for _, b_minx, b_maxx, b_miny, b_maxy in bars:
+        ym_b = 0.5 * (b_miny + b_maxy)
+        if c_miny + 0.30 * c_h <= ym_b <= c_maxy - 0.30 * c_h:
+            return 1.8
+        if not (ym_b <= c_miny + 0.28 * c_h or ym_b >= c_maxy - 0.28 * c_h):
+            return 1.6
+        near_xs = [p[0] for p in stem_st if abs(p[1] - ym_b) <= 0.30 * c_h]
+        sx = statistics.mean(near_xs) if near_xs else stem_xmid
+        if b_minx > sx + 0.14 * c_h or b_maxx < sx - 0.14 * c_h:
+            return 1.6
+    if len(bars) == 1:
+        return 1.2
+    return 0.0
+
+
 def _cap_glyph_abn_penalty(ch: str, cl_positions) -> float:
     """Geometric quality penalty for commonly warped capital glyphs A, B, and N."""
     pts = [p for st in cl_positions for p in st]
@@ -264,8 +391,8 @@ def stroke_neatness_score(rows, target: str) -> float:
         base_cands = body
     med_bottom = statistics.median(m['maxy'] for m in base_cands)
 
-    desc_xs = [(i + 0.5) / max(1, len(target)) for i, c in enumerate(target) if c in 'gjpqyJ']
-    desc_tol = min(0.11, max(0.06, 0.75 / max(1, len(target))))
+    desc_xs = _weighted_desc_xs(target, 'gjpqyJ')
+    desc_tol = min(0.28, max(0.08, 0.78 / max(1, len(target))))
     non_desc_devs = []
     float_pen = 0.0
     for idx_b, m in enumerate(body):
@@ -277,6 +404,10 @@ def stroke_neatness_score(rows, target: str) -> float:
             and (
                 (o['minx'] >= m['minx'] - 0.05 * core_h and o['maxx'] <= m['maxx'] + 0.05 * core_h)
                 or min(o['maxx'], m['maxx']) - max(o['minx'], m['minx']) >= 0.15 * min(max(0.05, o['w']), max(0.05, m['w']))
+                or (
+                    o['maxy'] >= med_bottom - 0.20 * core_h
+                    and _clusters_touch({**m, 'indices': [m['idx']]}, {**o, 'indices': [o['idx']]}, positions, 0.24 * core_h)
+                )
             )
             for idx_o, o in enumerate(body)
         )
@@ -396,8 +527,12 @@ def stroke_neatness_score(rows, target: str) -> float:
         raw_h = max(0.1, max(p[1] for p in pts) - min(p[1] for p in pts))
         if raw_h / raw_w < 1.25:
             upright_pen = (1.28 - raw_h / raw_w) * 2.4
+        if tgt_stripped == 'I':
+            upright_pen += _cap_glyph_i_penalty(positions)
     elif len(tgt_stripped) == 1 and tgt_stripped in ('A', 'B', 'N'):
         upright_pen += _cap_glyph_abn_penalty(tgt_stripped, positions)
+    elif len(tgt_stripped) == 1 and tgt_stripped == 'K':
+        upright_pen += _cap_glyph_k_penalty(positions)
 
     slant_pen = 0.0
     if is_numeric:
@@ -839,7 +974,13 @@ def stroke_neatness_score(rows, target: str) -> float:
                     and sm['miny'] - 0.22 * core_h <= bm['maxy'] <= sm['miny'] + 0.25 * core_h
                     for sm in word_stems
                 )
-                if not sits_over_top:
+                sits_under_bot = any(
+                    sm['h'] >= 0.55 * core_h
+                    and bm['minx'] - 0.10 * core_h <= sm['xmid'] <= bm['maxx'] + 0.10 * core_h
+                    and sm['maxy'] - 0.25 * core_h <= bm['miny'] <= sm['maxy'] + 0.22 * core_h
+                    for sm in word_stems
+                )
+                if not sits_over_top and not sits_under_bot:
                     word_pen += 1.4
 
         n_tf = target.count('t') + target.count('f')
@@ -951,17 +1092,28 @@ def stroke_neatness_score(rows, target: str) -> float:
         )
         if len(c_ord) >= 3:
             body_hs = sorted(m['h'] for m in c_ord[1:] if m['h'] <= 0.72 * core_h)
-            if body_hs:
+            ov_01 = min(c_ord[0]['maxx'], c_ord[1]['maxx']) - max(c_ord[0]['minx'], c_ord[1]['minx'])
+            touch_01 = (
+                ov_01 > 0.0
+                or _clusters_touch(
+                    {**c_ord[0], 'indices': [c_ord[0]['idx']]},
+                    {**c_ord[1], 'indices': [c_ord[1]['idx']]},
+                    positions,
+                    0.20 * max(core_h, c_ord[0]['h']),
+                )
+            )
+            if body_hs and not touch_01:
                 med_xh_e = statistics.median(body_hs)
                 if c_ord[1]['h'] > 1.60 * max(0.8, med_xh_e):
                     word_pen += 1.6
 
-    if not is_numeric and ' ' not in target and len(target) >= 3 and n_desc > 0 and n_norm > 0:
+    if not is_numeric and ' ' not in target and len(target) >= 2 and n_desc > 0 and n_norm > 0:
         x_tops = [
             m['miny'] for m in base_cands
             if 0.25 * core_h <= m['h'] <= 0.72 * core_h
         ]
-        med_xtop = statistics.median(x_tops) if x_tops else (med_bottom - 0.58 * core_h)
+        has_xtop = bool(x_tops)
+        med_xtop = statistics.median(x_tops) if has_xtop else (med_bottom - 0.58 * core_h)
         x_h = max(0.5, med_bottom - med_xtop)
         for du in desc_xs:
             d_strokes = [
@@ -971,10 +1123,46 @@ def stroke_neatness_score(rows, target: str) -> float:
             if d_strokes:
                 d_maxy = max(m['maxy'] for m in d_strokes)
                 d_miny = min(m['miny'] for m in d_strokes)
-                if d_maxy < med_bottom + 0.16 * x_h:
+                if d_maxy < med_bottom + 0.16 * (x_h if has_xtop else core_h):
                     word_pen += 1.6
-                if d_miny > med_xtop + 0.22 * x_h:
+                if has_xtop and d_miny > med_xtop + 0.22 * x_h:
                     word_pen += 1.5
+
+    # Lowercase 'p'-vs-'b' guard (single 'p' and multi-char non-numeric single words like 'Up', 'dp', 'pre')
+    if not is_numeric and ' ' not in target:
+        if tgt_stripped == 'p':
+            word_pen += _lower_p_penalty(positions)
+        elif 'p' in target and len(target) >= 2 and body:
+            p_cls = []
+            for m_p in sorted(body, key=lambda item: item['minx']):
+                if not p_cls:
+                    p_cls.append({'indices': [m_p['idx']], 'minx': m_p['minx'], 'maxx': m_p['maxx'], 'miny': m_p['miny'], 'maxy': m_p['maxy'], 'w': max(0.05, m_p['w'])})
+                else:
+                    prev_p = p_cls[-1]
+                    ov_p = min(prev_p['maxx'], m_p['maxx']) - max(prev_p['minx'], m_p['minx'])
+                    touch_p = (
+                        prev_p['w'] <= 0.45 * core_h
+                        and m_p['w'] <= 0.65 * core_h
+                        and (m_p['maxx'] - prev_p['minx']) <= 0.85 * core_h
+                        and _clusters_touch(prev_p, {**m_p, 'indices': [m_p['idx']]}, positions, 0.18 * core_h)
+                    )
+                    if ov_p >= 0.28 * min(prev_p['w'], max(0.05, m_p['w'])) or touch_p:
+                        prev_p['indices'].append(m_p['idx'])
+                        prev_p['minx'] = min(prev_p['minx'], m_p['minx'])
+                        prev_p['maxx'] = max(prev_p['maxx'], m_p['maxx'])
+                        prev_p['miny'] = min(prev_p['miny'], m_p['miny'])
+                        prev_p['maxy'] = max(prev_p['maxy'], m_p['maxy'])
+                        prev_p['w'] = max(0.05, prev_p['maxx'] - prev_p['minx'])
+                    else:
+                        p_cls.append({'indices': [m_p['idx']], 'minx': m_p['minx'], 'maxx': m_p['maxx'], 'miny': m_p['miny'], 'maxy': m_p['maxy'], 'w': max(0.05, m_p['w'])})
+            for du_p in _weighted_desc_xs(target, 'p'):
+                cands_p = [
+                    cl for cl in p_cls
+                    if abs(((0.5 * (cl['minx'] + cl['maxx']) - minx) / max(raw_w, 1.0)) - du_p) <= desc_tol
+                ]
+                if cands_p:
+                    best_p_cl = min(cands_p, key=lambda cl: abs(((0.5 * (cl['minx'] + cl['maxx']) - minx) / max(raw_w, 1.0)) - du_p))
+                    word_pen += _lower_p_penalty([positions[i] for i in best_p_cl['indices']])
 
     # Broken left-footed 'Q' guard (penalize bottom foot sticking far left of the oval)
     if not is_numeric and ' ' not in target and (tgt_stripped == 'Q' or (len(tgt_stripped) >= 2 and tgt_stripped[0] == 'Q')):
@@ -994,6 +1182,28 @@ def stroke_neatness_score(rows, target: str) -> float:
             bot_xs = [p[0] for p in q_pts if p[1] >= q_maxy - 0.30 * q_h]
             if upper_xs and bot_xs and min(bot_xs) < min(upper_xs) - 0.18 * q_w:
                 word_pen += 1.8
+
+    # Initial capital 'K' guard in multi-char non-numeric words (2D-touch cluster from leftmost stroke)
+    if not is_numeric and ' ' not in target and len(target) >= 2 and target[0] == 'K':
+        k_body = sorted(
+            [m for m in meta if not (m['h'] < 0.22 * core_h and m['w'] < 0.22 * core_h)],
+            key=lambda item: item['minx'],
+        )
+        if k_body:
+            k_cl = {'indices': [k_body[0]['idx']], 'minx': k_body[0]['minx'], 'maxx': k_body[0]['maxx'], 'miny': k_body[0]['miny'], 'maxy': k_body[0]['maxy']}
+            cap_h_est = max(core_h, k_cl['maxy'] - k_cl['miny'])
+            for m_k in k_body[1:]:
+                comb_w = max(k_cl['maxx'], m_k['maxx']) - min(k_cl['minx'], m_k['minx'])
+                if comb_w > 1.25 * cap_h_est:
+                    continue
+                if _clusters_touch(k_cl, {**m_k, 'indices': [m_k['idx']]}, positions, 0.16 * cap_h_est):
+                    k_cl['indices'].append(m_k['idx'])
+                    k_cl['minx'] = min(k_cl['minx'], m_k['minx'])
+                    k_cl['maxx'] = max(k_cl['maxx'], m_k['maxx'])
+                    k_cl['miny'] = min(k_cl['miny'], m_k['miny'])
+                    k_cl['maxy'] = max(k_cl['maxy'], m_k['maxy'])
+                    cap_h_est = max(core_h, k_cl['maxy'] - k_cl['miny'])
+            word_pen += _cap_glyph_k_penalty([positions[i] for i in k_cl['indices']])
 
     # All-caps geometry gate: uniform cap height, level baseline/top-line, anti-collision, and aspect ratio.
     is_caps_tgt = not is_numeric and is_all_caps_word(target)
@@ -1075,6 +1285,33 @@ def stroke_neatness_score(rows, target: str) -> float:
                 c1['maxx'] = max(c1['maxx'], c2['maxx'])
                 c1['w'] = max(0.05, c1['maxx'] - c1['minx'])
                 cap_cl.pop(best_k + 1)
+            # Attach remaining horizontal serif/top/bottom bars (I serifs, T bar, E/F/L bars) to their stem cluster
+            attached_cap_post = {idx_s for cl in cap_cl for idx_s in cl['indices']}
+            for bm in meta:
+                if bm['idx'] in attached_cap_post:
+                    continue
+                if not (bm['h'] < 0.32 * core_h and bm['w'] >= 0.16 * core_h and bm['w'] > 1.35 * max(bm['h'], 0.02)):
+                    continue
+                ym_b = 0.5 * (bm['miny'] + bm['maxy'])
+                best_cl = None
+                best_dist = float('inf')
+                for cl in cap_cl:
+                    if bm['minx'] <= cl['maxx'] + 0.18 * core_h and bm['maxx'] >= cl['minx'] - 0.18 * core_h:
+                        if cl['miny'] - 0.35 * core_h <= ym_b <= cl['maxy'] + 0.35 * core_h:
+                            cl_xm = 0.5 * (cl['minx'] + cl['maxx'])
+                            d = abs(bm['xmid'] - cl_xm)
+                            if d < best_dist:
+                                best_dist = d
+                                best_cl = cl
+                if best_cl is not None:
+                    best_cl['indices'].append(bm['idx'])
+                    best_cl['miny'] = min(best_cl['miny'], bm['miny'])
+                    best_cl['maxy'] = max(best_cl['maxy'], bm['maxy'])
+                    best_cl['minx'] = min(best_cl['minx'], bm['minx'])
+                    best_cl['maxx'] = max(best_cl['maxx'], bm['maxx'])
+                    best_cl['w'] = max(0.05, best_cl['maxx'] - best_cl['minx'])
+                    attached_cap_post.add(bm['idx'])
+            cap_cl.sort(key=lambda cl: 0.5 * (cl['minx'] + cl['maxx']))
             for a, b in zip(cap_cl, cap_cl[1:]):
                 gap_c = (b['minx'] - a['maxx']) / core_h
                 if gap_c < 0.08:
@@ -1110,6 +1347,10 @@ def stroke_neatness_score(rows, target: str) -> float:
                 for ch_c, cl_c in zip(alphas_cap, cap_cl):
                     if ch_c in ('A', 'B', 'N'):
                         word_pen += _cap_glyph_abn_penalty(ch_c, [positions[i] for i in cl_c['indices']])
+                    elif ch_c == 'K':
+                        word_pen += _cap_glyph_k_penalty([positions[i] for i in cl_c['indices']])
+                    elif ch_c == 'I':
+                        word_pen += _cap_glyph_i_penalty([positions[i] for i in cl_c['indices']])
         cap_eff = sum(0.55 if c == 'I' else (1.28 if c in 'MW' else 1.12) for c in target)
         if cap_eff > 0.5 and (raw_w / core_h) < 0.45 * cap_eff:
             word_pen += (0.45 * cap_eff - (raw_w / core_h)) * 1.4
@@ -1450,6 +1691,7 @@ class WordVerifier:
                                 or (t_ch == 'd' and p_ch in ('j', 'u', 'l', 'i', '1'))
                                 or (t_ch == 'a' and p_ch in ('c', 'u'))
                                 or (t_ch == 'o' and p_ch in ('c', 'u'))
+                                or (t_ch == 'p' and p_ch in ('b', 'h', 'd', 'n'))
                                 or (t_ch == 'x' and p_ch in ('-', '=', 'z', 'c', 's', 'v'))
                                 or (is_caps_tgt and (
                                     (t_ch in ('u', 'y') and p_ch == '4')
@@ -1457,6 +1699,8 @@ class WordVerifier:
                                     or (t_ch == 'b' and p_ch in ('3', '8', '6', '5'))
                                     or (t_ch == 'n' and p_ch in ('w', 'm', 'h', 'u'))
                                     or (t_ch == 'a' and p_ch in ('4', 'd', 'o', 'v'))
+                                    or (t_ch == 'i' and p_ch in ('/', '\\', '}', ')', '(', 't', '+'))
+                                    or (t_ch == 'k' and p_ch in ('h', 'r', 'x', 'n', 'a'))
                                 ))
                             ):
                                 nar_fail = True

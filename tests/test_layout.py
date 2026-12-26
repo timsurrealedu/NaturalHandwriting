@@ -292,7 +292,7 @@ class MultiColumnRegenerationTests(unittest.TestCase):
         self.assertEqual(analyze_block(0, step_note, DEFAULT_PAPER, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE).role, 'prose')
         self.assertEqual(analyze_block(1, note_lbl, DEFAULT_PAPER, DEFAULT_STYLE, DEFAULT_LAYOUT_STYLE).role, 'prose')
 
-    def test_vertical_gap_discipline_same_number_and_max_two_lines_between_numbers(self):
+    def test_vertical_gap_discipline_same_number_and_max_one_line_between_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             profile = {
@@ -324,20 +324,20 @@ class MultiColumnRegenerationTests(unittest.TestCase):
             self.assertEqual(mapping[2]['layoutStart']['y'] - mapping[1]['layoutStart']['y'], 24.0)
             # Step 1 -> Step 2: 0 blank lines (24px step)
             self.assertEqual(mapping[3]['layoutStart']['y'] - mapping[2]['layoutStart']['y'], 24.0)
-            # End of #1 (Step 3, single line at y_s -> ends at y_s + 24) -> #2 heading: exactly 2 blank lines (48px gap, 72px baseline delta)
+            # End of #1 (Step 3, single line at y_s -> ends at y_s + 24) -> #2 heading: max 1 blank line (24px gap, 48px baseline delta)
             delta_1_to_2 = mapping[6]['layoutStart']['y'] - mapping[5]['layoutStart']['y']
-            self.assertLessEqual(delta_1_to_2, 72.0)
-            self.assertEqual(delta_1_to_2, 72.0)
+            self.assertEqual(delta_1_to_2, 48.0)
             # Heading 2 -> Step 1: 0 blank lines (24px step)
             self.assertEqual(mapping[7]['layoutStart']['y'] - mapping[6]['layoutStart']['y'], 24.0)
 
-            # Compact mode caps inter-number gap at 1 blank line (48px baseline delta)
-            compact_spec = page_spec({**spec, 'layout': 'compact'})
-            with patch.object(Builder, '_run_pen', fake_pen):
-                _, cmap, _ = Builder(store, profile, compact_spec, seed=12).build()
-            self.assertEqual(cmap[6]['layoutStart']['y'] - cmap[5]['layoutStart']['y'], 48.0)
+            # Compact and flow modes also cap inter-number gap at 1 blank line (48px baseline delta)
+            for mode in ('compact', 'flow'):
+                mode_spec = page_spec({**spec, 'layout': mode})
+                with patch.object(Builder, '_run_pen', fake_pen):
+                    _, mmap, _ = Builder(store, profile, mode_spec, seed=12).build()
+                self.assertEqual(mmap[6]['layoutStart']['y'] - mmap[5]['layoutStart']['y'], 48.0)
 
-            # Multiple blank lines inside a single text block collapse to 0 (same number) or <=2 (new number)
+            # Multiple blank lines inside a single text block collapse to 0 (same number) or <=1 (new number)
             inner_spec = page_spec({
                 'paper': {'style': 'lined', 'spacing': 24},
                 'blocks': [{'kind': 'text', 'text': '1. First\n\n\n\nSame item\n\n\n\n2. Second'}],
@@ -351,7 +351,7 @@ class MultiColumnRegenerationTests(unittest.TestCase):
                 Builder(store, profile, inner_spec, seed=13).build()
             self.assertEqual(len(captured_ys), 3)
             self.assertEqual(captured_ys[1][1] - captured_ys[0][1], 24.0)
-            self.assertEqual(captured_ys[2][1] - captured_ys[1][1], 72.0)
+            self.assertEqual(captured_ys[2][1] - captured_ys[1][1], 48.0)
 
     def test_full_line_measured_wrapping_and_divided_page_columns(self):
         from types import SimpleNamespace
