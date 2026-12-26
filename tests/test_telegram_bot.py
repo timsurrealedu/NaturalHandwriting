@@ -443,6 +443,145 @@ class TelegramBotTests(unittest.TestCase):
                 ])
             self.assertEqual(rc, 3)
 
+    def test_agy_backend_parsing_attachments_errors_and_conversation_resume(self):
+        # 1. resolve_draft_backend("auto") picks agy when ready, else gemini
+        with patch.object(drafter, "is_agy_ready", return_value=True):
+            self.assertEqual(
+                drafter.resolve_draft_backend("auto", "key", agy_model="gemini-helium-high"),
+                ("agy", "gemini-helium-high"),
+            )
+        with patch.object(drafter, "is_agy_ready", return_value=False):
+            self.assertEqual(
+                drafter.resolve_draft_backend("auto", "key", gemini_model="gemini-2.5-flash"),
+                ("gemini", "gemini-2.5-flash"),
+            )
+
+        # 2. _call_agy writes attachments into cwd, handles warning lines before JSON envelope, returns conv_id
+        seen_cmds = []
+        seen_files = []
+
+        def fake_sub(cmd, cwd=None, capture_output=True, text=True, timeout=180, check=False):
+            seen_cmds.append(cmd)
+            seen_files.extend(sorted(p.name for p in Path(cwd).iterdir()))
+            env = {"conversation_id": "conv-123", "status": "SUCCESS", "response": '{"title":"A","blocks":[{"kind":"text","text":"Hi"}]}'}
+            return subprocess.CompletedProcess(cmd, 0, stdout="warning: notice\n" + json.dumps(env), stderr="")
+
+        with (
+            patch.object(drafter, "resolve_agy_bin", return_value="/usr/local/bin/agy"),
+            patch.object(drafter.subprocess, "run", side_effect=fake_sub),
+        ):
+            txt, cid = drafter._call_agy(
+                "Prompt body",
+                attachments=[("image/png", b"\x89PNGtest")],
+                attachment_labels=["Slide 3"],
+                model="gemini-helium-high",
+            )
+        self.assertEqual(cid, "conv-123")
+        self.assertIn('"title":"A"', txt)
+        self.assertEqual(seen_files, ["attachment_01.png"])
+        self.assertIn("--model", seen_cmds[0])
+        self.assertIn("gemini-helium-high", seen_cmds[0])
+        self.assertIn("--output-format", seen_cmds[0])
+        self.assertIn("--disable-slash-commands", seen_cmds[0])
+        prompt_arg = seen_cmds[0][seen_cmds[0].index("-p") + 1]
+        self.assertIn("read_file", prompt_arg)
+        self.assertIn("Slide 3", prompt_arg)
+
+        # 3. _call_agy maps auth and quota failures to typed errors
+        def fake_auth(_cmd, **_kw):
+            return subprocess.CompletedProcess(_cmd, 1, stdout="", stderr="Error: authentication required")
+
+        def fake_quota(_cmd, **_kw):
+            return subprocess.CompletedProcess(_cmd, 1, stdout="", stderr="Error: quota limit reached (429)")
+
+        with patch.object(drafter, "resolve_agy_bin", return_value="/usr/local/bin/agy"):
+            with patch.object(drafter.subprocess, "run", side_effect=fake_auth):
+                with self.assertRaises(drafter.AgyAuthError):
+                    drafter._call_agy("Hi")
+            with patch.object(drafter.subprocess, "run", side_effect=fake_quota):
+                with self.assertRaises(drafter.RateLimitError):
+                    drafter._call_agy("Hi")
+
+        # 4. draft_spec auto-repairs & stores conv_id; revise_spec resumes then falls back cleanly on non-auth error
+        call_log = []
+
+        def fake_call_agy(prompt_text, **kw):
+            call_log.append(kw.get("conversation_id"))
+            n = len(call_log)
+            if n == 1:
+                return json.dumps({"title": "Bad", "blocks": [{"kind": "bogus", "text": "x"}]}), "conv-a"
+            if n == 2:
+                return json.dumps({"title": "Good", "blocks": [{"kind": "text", "text": "Halo."}]}), "conv-a"
+            if n == 3:
+                raise drafter.DraftError("conversation expired")
+            return json.dumps({"title": "Good", "blocks": [{"kind": "text", "text": "Halo revisi."}]}), "conv-b"
+
+        meta1: dict = {}
+        meta2: dict = {}
+        with patch.object(drafter, "_call_agy", side_effect=fake_call_agy):
+            sp1 = drafter.draft_spec("", "Write", backend="agy", model="gemini-helium-high", meta=meta1)
+            sp2 = drafter.revise_spec("", sp1, "revise", backend="agy", model="gemini-helium-high", conversation_id=meta1.get("conversation_id"), meta=meta2)
+        self.assertEqual(call_log, [None, "conv-a", "conv-a", None])
+        self.assertEqual(meta1["conversation_id"], "conv-a")
+        self.assertEqual(meta2["conversation_id"], "conv-b")
+        self.assertEqual(sp2["blocks"][0]["text"], "Halo revisi.")
+
+    def test_bot_persists_agy_conversation_id_and_shows_drafter_status(self):
+        class FakeTG:
+            def __init__(self):
+                self.messages = []
+
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.messages.append((str(chat_id), text, reply_markup))
+
+            def answer_callback(self, cb_id, text=""):
+                pass
+
+        class FakeColab:
+            def status(self):
+                return {"session_name": "nh-oci", "active": False, "rendering": False, "idle_remaining_min": None}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tg = FakeTG()
+            bot = telegram_bot.HandwritingBot(
+                tg=tg,
+                allowed_chat_id="12345",
+                gemini_api_key="",
+                data_dir=root / "data",
+                state_dir=root / "state",
+                colab_manager=FakeColab(),
+                draft_backend="agy",
+                agy_model="gemini-helium-high",
+            )
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/status"}})
+            self.assertIn("Drafter: agy (gemini-helium-high)", tg.messages[-1][1])
+
+            sample = {"title": "Sheet", "blocks": [{"kind": "text", "text": "Isi awal."}]}
+
+            def fake_draft(*_a, **kw):
+                kw["meta"]["conversation_id"] = "conv-xyz"
+                return sample
+
+            seen_cids = []
+
+            def fake_rev(*_a, **kw):
+                seen_cids.append(kw.get("conversation_id"))
+                kw["meta"]["conversation_id"] = "conv-xyz"
+                return {**sample, "blocks": [{"kind": "text", "text": "Isi baru."}]}
+
+            with (
+                patch.object(telegram_bot, "draft_spec", side_effect=fake_draft),
+                patch.object(telegram_bot, "revise_spec", side_effect=fake_rev),
+            ):
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "Draft baru"}})
+                self.assertEqual(bot._load_conv_id(), "conv-xyz")
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "Pendekkan"}})
+                self.assertEqual(seen_cids, ["conv-xyz"])
+
+            bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/new"}})
+            self.assertIsNone(bot._load_conv_id())
+
 
 if __name__ == "__main__":
     unittest.main()

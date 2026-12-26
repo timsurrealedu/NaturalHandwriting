@@ -147,7 +147,9 @@ Use `--spec path/to/spec.json` or `--stdin` for multi-block `PageSpec` documents
 
 ## Phone workflow (Telegram bot on OCI)
 
-You can draft and render sheets from your phone with your laptop off using `bot/telegram_bot.py` (`nh-bot.service`, deployed via `deploy/oci/`). It drafts `timmy-voice` prose via the Gemini free tier (`gemini-2.5-flash`), runs pre-flight validation, and renders on a warm Google Colab T4 session (`nh-oci`) that auto-stops after **30 minutes idle**.
+You can draft and render sheets from your phone with your laptop off using `bot/telegram_bot.py` (`nh-bot.service`, deployed via `deploy/oci/`). It drafts `timmy-voice` prose via Antigravity CLI (`agy -p` with `gemini-helium-high` on your Google AI Pro plan when signed in) with automatic fallback to the Gemini REST API (`gemini-2.5-flash` via `GEMINI_API_KEY`), runs pre-flight validation, and renders on a warm Google Colab T4 session (`nh-oci`) that auto-stops after **30 minutes idle**.
+
+Optional drafter env vars in `/etc/oci-homelab/nh-bot.env`: `NH_DRAFT_BACKEND=auto|agy|gemini` (default `auto`), `NH_AGY_MODEL=gemini-helium-high`, and `NH_GEMINI_MODEL=gemini-2.5-flash`.
 
 ### Telegram commands
 
@@ -177,6 +179,9 @@ sudo systemctl restart nh-bot.service
 
 # Update code and restart
 git -C /opt/nh-bot/repo pull --ff-only && sudo systemctl restart nh-bot.service
+
+# Sign in Antigravity CLI once (Google AI Pro plan -> Gemini Helium)
+~/.local/bin/agy login --no-browser
 
 # Re-authenticate Colab OAuth if token expires
 PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring \

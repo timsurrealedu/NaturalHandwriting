@@ -5,7 +5,11 @@ import base64
 import copy
 import json
 import os
+from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 from typing import Any
 import urllib.error
 import urllib.request
@@ -15,7 +19,34 @@ from backend.schema import InvalidInput, page_spec
 from .ingest import IngestResult
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_AGY_MODEL = "gemini-helium-high"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+_MIME_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+}
+
+_AGY_AUTH_MARKERS = (
+    "authentication required",
+    "not signed in",
+    "please sign in",
+    "login required",
+    "unauthenticated",
+    "invalid_grant",
+    "agy login",
+)
+
+_AGY_RATE_MARKERS = (
+    "rate limit",
+    "quota",
+    "429",
+    "limit reached",
+    "too many requests",
+)
 
 SYSTEM_PROMPT = """You draft handwritten assignment answer sheets as NaturalHandwriting PageSpec JSON.
 Write strictly in Timmy's personal voice (timmy-voice) so the sheet reads like a real university student, never an AI.
@@ -82,6 +113,68 @@ class DraftError(RuntimeError):
 
 class RateLimitError(DraftError):
     pass
+
+
+class AgyAuthError(DraftError):
+    pass
+
+
+def resolve_agy_bin(explicit: str | None = None) -> str | None:
+    """Locate the Antigravity CLI (agy) binary."""
+    cand = (explicit or os.environ.get("NH_AGY_BIN") or "").strip()
+    if cand:
+        p = Path(cand).expanduser()
+        return str(p) if p.is_file() else shutil.which(cand)
+    found = shutil.which("agy")
+    if found:
+        return found
+    home_bin = Path.home() / ".local" / "bin" / "agy"
+    if home_bin.is_file():
+        return str(home_bin)
+    return None
+
+
+def is_agy_ready(agy_bin: str | None = None) -> bool:
+    """Return True iff agy is installed and currently signed in."""
+    path = resolve_agy_bin(agy_bin)
+    if not path:
+        return False
+    try:
+        proc = subprocess.run(
+            [path, "login", "--status"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def resolve_draft_backend(
+    backend: str | None,
+    api_key: str,
+    agy_bin: str | None = None,
+    *,
+    gemini_model: str | None = None,
+    agy_model: str | None = None,
+) -> tuple[str, str]:
+    """Resolve (backend, model) from 'auto'|'agy'|'gemini'."""
+    mode = (backend or os.environ.get("NH_DRAFT_BACKEND") or "gemini").strip().lower()
+    g_model = (gemini_model or os.environ.get("NH_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    a_model = (agy_model or os.environ.get("NH_AGY_MODEL") or DEFAULT_AGY_MODEL).strip()
+    if mode == "agy":
+        return "agy", a_model
+    if mode == "gemini":
+        return "gemini", g_model
+    if mode == "auto":
+        if is_agy_ready(agy_bin):
+            return "agy", a_model
+        if (api_key or "").strip():
+            return "gemini", g_model
+        return "agy", a_model
+    raise DraftError(f"Unsupported NH_DRAFT_BACKEND: {mode!r} (use auto, agy, or gemini).")
 
 
 def _snake_to_camel(match: re.Match[str]) -> str:
@@ -277,12 +370,137 @@ def _call_gemini(
     return text
 
 
+def _parse_agy_envelope(raw_stdout: str) -> dict[str, Any]:
+    """Parse JSON envelope from agy --output-format json even if warnings preceded it."""
+    text = (raw_stdout or "").strip()
+    if not text:
+        raise DraftError("Antigravity CLI returned empty stdout.")
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    fallback_obj: dict[str, Any] | None = None
+    pos = len(text)
+    while True:
+        idx = text.rfind("{", 0, pos)
+        if idx == -1:
+            break
+        try:
+            candidate, end = decoder.raw_decode(text, idx)
+            if isinstance(candidate, dict) and not text[end:].strip():
+                if "response" in candidate or "status" in candidate:
+                    return candidate
+                if fallback_obj is None:
+                    fallback_obj = candidate
+        except json.JSONDecodeError:
+            pass
+        pos = idx
+    if fallback_obj is not None:
+        return fallback_obj
+    raise DraftError(f"Antigravity CLI returned invalid JSON envelope: {text[:300]}")
+
+
+def _call_agy(
+    prompt_text: str,
+    *,
+    attachments: list[tuple[str, bytes]] | None = None,
+    attachment_labels: list[str] | None = None,
+    model: str | None = None,
+    agy_bin: str | None = None,
+    conversation_id: str | None = None,
+    timeout: int = 180,
+) -> tuple[str, str | None]:
+    """Invoke Antigravity CLI (agy -p) and return (response_text, conversation_id)."""
+    agy_path = resolve_agy_bin(agy_bin)
+    if not agy_path:
+        raise DraftError("Antigravity CLI (agy) is not installed on this host.")
+    chosen_model = (model or os.environ.get("NH_AGY_MODEL") or DEFAULT_AGY_MODEL).strip()
+
+    with tempfile.TemporaryDirectory(prefix="nh_agy_") as tmp_dir:
+        prompt_parts: list[str] = []
+        if attachments:
+            labels = attachment_labels or []
+            file_lines: list[str] = []
+            for idx, (mime, blob) in enumerate(attachments, start=1):
+                ext = _MIME_EXT.get((mime or "").strip().lower(), ".bin")
+                dest = Path(tmp_dir) / f"attachment_{idx:02d}{ext}"
+                dest.write_bytes(blob)
+                lbl = labels[idx - 1] if (idx - 1) < len(labels) and labels[idx - 1] else f"Attachment {idx}"
+                file_lines.append(f"- {lbl}: {dest}")
+            prompt_parts.append(
+                "Before producing the PageSpec JSON, inspect every attached file below using read_file:\n"
+                + "\n".join(file_lines)
+            )
+        prompt_parts.append(prompt_text)
+        full_prompt = "\n\n".join(prompt_parts)
+
+        cmd = [
+            agy_path,
+            "-p",
+            full_prompt,
+            "--model",
+            chosen_model,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{timeout}s",
+        ]
+        if conversation_id:
+            cmd.extend(["--conversation", conversation_id])
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=tmp_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout + 30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise DraftError(f"Antigravity CLI timed out after {timeout}s.") from exc
+        except Exception as exc:
+            raise DraftError(f"Antigravity CLI failed to launch: {exc}") from exc
+
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+    low = combined.lower()
+    if proc.returncode != 0:
+        if any(m in low for m in _AGY_AUTH_MARKERS):
+            raise AgyAuthError("Antigravity CLI is not signed in. SSH into OCI and run: ~/.local/bin/agy login --no-browser")
+        if any(m in low for m in _AGY_RATE_MARKERS):
+            raise RateLimitError("Antigravity CLI quota/rate limit reached. Wait and retry.")
+        raise DraftError(f"Antigravity CLI error ({proc.returncode}): {combined[-400:]}")
+
+    env = _parse_agy_envelope(proc.stdout or "")
+    status = str(env.get("status") or "").upper()
+    resp_text = str(env.get("response") or "").strip()
+    if status and status != "SUCCESS" and not resp_text:
+        if any(m in low for m in _AGY_AUTH_MARKERS):
+            raise AgyAuthError("Antigravity CLI is not signed in. SSH into OCI and run: ~/.local/bin/agy login --no-browser")
+        if any(m in low for m in _AGY_RATE_MARKERS):
+            raise RateLimitError("Antigravity CLI quota/rate limit reached. Wait and retry.")
+        raise DraftError(f"Antigravity CLI returned status {status}: {str(env)[:300]}")
+    if not resp_text:
+        raise DraftError("Antigravity CLI returned an empty response.")
+    conv_id = str(env.get("conversation_id") or "").strip() or conversation_id
+    return resp_text, conv_id
+
+
 def _validate_or_repair(
     api_key: str,
     raw_obj: dict[str, Any],
     store: Any = None,
     profile: dict[str, Any] | None = None,
     model: str | None = None,
+    *,
+    backend: str = "gemini",
+    agy_bin: str | None = None,
+    conversation_id: str | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     def _check(candidate: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         sanitized = sanitize_spec_prose(candidate)
@@ -302,7 +520,17 @@ def _validate_or_repair(
         f"Errors:\n- " + "\n- ".join(errs) + "\n\n"
         f"Current JSON:\n{json.dumps(raw_obj, ensure_ascii=False)}"
     )
-    repaired_text = _call_gemini(api_key, [{"text": repair_prompt}], model=model)
+    if backend == "agy":
+        repaired_text, new_conv = _call_agy(
+            repair_prompt,
+            model=model,
+            agy_bin=agy_bin,
+            conversation_id=conversation_id,
+        )
+        if meta is not None and new_conv:
+            meta["conversation_id"] = new_conv
+    else:
+        repaired_text = _call_gemini(api_key, [{"text": repair_prompt}], model=model)
     repaired_obj = _parse_json_object(repaired_text)
     spec2, errs2 = _check(repaired_obj)
     if spec2 is None or errs2:
@@ -317,8 +545,51 @@ def draft_spec(
     store: Any = None,
     profile: dict[str, Any] | None = None,
     model: str | None = None,
+    *,
+    backend: str | None = None,
+    agy_bin: str | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Draft a validated, timmy-voice PageSpec from user text and optional ingested attachment."""
+    chosen_backend = (backend or os.environ.get("NH_DRAFT_BACKEND") or "gemini").strip().lower()
+    if chosen_backend == "auto":
+        chosen_backend, auto_model = resolve_draft_backend("auto", api_key, agy_bin=agy_bin)
+        if not model:
+            model = auto_model
+
+    user_text = (prompt or "").strip() or "Answer the questions in the attached file concisely as a handwritten sheet."
+    if chosen_backend == "agy":
+        text_sections = [SYSTEM_PROMPT]
+        attachments: list[tuple[str, bytes]] = []
+        labels: list[str] = []
+        if ingest is not None:
+            if ingest.text_context:
+                text_sections.append(f"Attached source content:\n{ingest.text_context}")
+            attachments = list(ingest.attachments or [])
+            labels = list(getattr(ingest, "attachment_labels", None) or [])
+        text_sections.append(f"Task:\n{user_text}")
+        raw_text, conv_id = _call_agy(
+            "\n\n".join(text_sections),
+            attachments=attachments or None,
+            attachment_labels=labels or None,
+            model=model,
+            agy_bin=agy_bin,
+        )
+        if meta is not None and conv_id:
+            meta["conversation_id"] = conv_id
+        raw_obj = _parse_json_object(raw_text)
+        return _validate_or_repair(
+            api_key,
+            raw_obj,
+            store=store,
+            profile=profile,
+            model=model,
+            backend="agy",
+            agy_bin=agy_bin,
+            conversation_id=conv_id,
+            meta=meta,
+        )
+
     parts: list[dict[str, Any]] = []
     if ingest is not None:
         if ingest.text_context:
@@ -333,7 +604,6 @@ def draft_spec(
                     "data": base64.b64encode(blob).decode("ascii"),
                 }
             })
-    user_text = (prompt or "").strip() or "Answer the questions in the attached file concisely as a handwritten sheet."
     parts.append({"text": f"Task:\n{user_text}"})
 
     raw_text = _call_gemini(api_key, parts, model=model)
@@ -348,16 +618,66 @@ def revise_spec(
     store: Any = None,
     profile: dict[str, Any] | None = None,
     model: str | None = None,
+    *,
+    backend: str | None = None,
+    agy_bin: str | None = None,
+    conversation_id: str | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Revise an existing PageSpec following a short phone edit instruction."""
-    parts = [{
-        "text": (
-            f"Revision instruction: {instruction.strip()}\n"
-            "Preserve unaffected answers and keep semi-formal timmy-voice rules (zero em-dashes, no underscores outside $...$, "
-            "no informal slang like cuma, doang, aja, gak, nggak, udah, banget, kayak, gimana, kalo, pake, emang, bikin, biar, sih, kok, dong, deh, gitu).\n\n"
-            f"Current PageSpec JSON:\n{json.dumps(current_spec, ensure_ascii=False)}"
+    chosen_backend = (backend or os.environ.get("NH_DRAFT_BACKEND") or "gemini").strip().lower()
+    if chosen_backend == "auto":
+        chosen_backend, auto_model = resolve_draft_backend("auto", api_key, agy_bin=agy_bin)
+        if not model:
+            model = auto_model
+
+    rev_body = (
+        f"Revision instruction: {instruction.strip()}\n"
+        "Preserve unaffected answers and keep semi-formal timmy-voice rules (zero em-dashes, no underscores outside $...$, "
+        "no informal slang like cuma, doang, aja, gak, nggak, udah, banget, kayak, gimana, kalo, pake, emang, bikin, biar, sih, kok, dong, deh, gitu).\n"
+        "Return ONLY the updated PageSpec JSON object.\n\n"
+        f"Current PageSpec JSON:\n{json.dumps(current_spec, ensure_ascii=False)}"
+    )
+    if chosen_backend == "agy":
+        conv_id: str | None = None
+        if conversation_id:
+            try:
+                raw_text, conv_id = _call_agy(
+                    rev_body,
+                    model=model,
+                    agy_bin=agy_bin,
+                    conversation_id=conversation_id,
+                )
+            except (AgyAuthError, RateLimitError):
+                raise
+            except DraftError:
+                raw_text, conv_id = _call_agy(
+                    f"{SYSTEM_PROMPT}\n\n{rev_body}",
+                    model=model,
+                    agy_bin=agy_bin,
+                )
+        else:
+            raw_text, conv_id = _call_agy(
+                f"{SYSTEM_PROMPT}\n\n{rev_body}",
+                model=model,
+                agy_bin=agy_bin,
+            )
+        if meta is not None and conv_id:
+            meta["conversation_id"] = conv_id
+        raw_obj = _parse_json_object(raw_text)
+        return _validate_or_repair(
+            api_key,
+            raw_obj,
+            store=store,
+            profile=profile,
+            model=model,
+            backend="agy",
+            agy_bin=agy_bin,
+            conversation_id=conv_id,
+            meta=meta,
         )
-    }]
+
+    parts = [{"text": rev_body}]
     raw_text = _call_gemini(api_key, parts, model=model)
     raw_obj = _parse_json_object(raw_text)
     return _validate_or_repair(api_key, raw_obj, store=store, profile=profile, model=model)

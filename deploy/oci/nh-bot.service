@@ -14,9 +14,11 @@ Environment=XDG_DATA_HOME=/opt/nh-bot/keyring
 Environment=XDG_CONFIG_HOME=/opt/nh-bot/config
 Environment=NATURAL_HANDWRITING_DATA=/opt/nh-bot/data
 Environment=NH_STATE_DIR=/opt/nh-bot/state
+Environment=NH_DRAFT_BACKEND=auto
+Environment=NH_AGY_MODEL=gemini-helium-high
 Environment=NH_COLAB_SESSION=nh-oci
 Environment=NH_IDLE_STOP_MINUTES=30
-Environment=PATH=/opt/nh-bot/.venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/opt/nh-bot/.venv/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/opt/nh-bot/.venv/bin/python -m bot.telegram_bot
 Restart=on-failure
 RestartSec=5

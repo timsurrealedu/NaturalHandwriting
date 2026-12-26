@@ -18,7 +18,17 @@ import uuid
 from backend.storage import Store
 from scripts.render_handwriting import default_data_dir, select_profile
 from .colab_manager import ColabAuthError, ColabRenderManager
-from .drafter import DraftError, RateLimitError, draft_spec, format_spec_preview, revise_spec
+from .drafter import (
+    AgyAuthError,
+    DEFAULT_AGY_MODEL,
+    DraftError,
+    RateLimitError,
+    draft_spec,
+    format_spec_preview,
+    resolve_agy_bin,
+    resolve_draft_backend,
+    revise_spec,
+)
 from .ingest import SUPPORTED_DESC, ingest_bytes
 
 MAX_SAVED_JOBS = 10
@@ -175,15 +185,22 @@ class HandwritingBot:
         state_dir: Path,
         colab_manager: ColabRenderManager,
         gemini_model: str | None = None,
+        draft_backend: str = "gemini",
+        agy_bin: str | None = None,
+        agy_model: str | None = None,
     ):
         self.tg = tg
         self.allowed_chat_id = str(allowed_chat_id).strip()
         self.gemini_api_key = gemini_api_key
         self.gemini_model = gemini_model
+        self.draft_backend = (draft_backend or "gemini").strip().lower()
+        self.agy_bin = agy_bin
+        self.agy_model = (agy_model or DEFAULT_AGY_MODEL).strip()
         self.data_dir = Path(data_dir)
         self.state_dir = Path(state_dir)
         self.jobs_dir = self.state_dir / "jobs"
         self.draft_file = self.state_dir / "draft.json"
+        self.conv_file = self.state_dir / "agy_conv.txt"
         self.offset_file = self.state_dir / "offset.txt"
         self.colab = colab_manager
         self.store = Store(self.data_dir)
@@ -219,6 +236,34 @@ class HandwritingBot:
     def _clear_draft(self) -> None:
         with self._draft_lock:
             self.draft_file.unlink(missing_ok=True)
+            self.conv_file.unlink(missing_ok=True)
+
+    def _load_conv_id(self) -> str | None:
+        try:
+            val = self.conv_file.read_text(encoding="utf-8").strip()
+            return val or None
+        except Exception:
+            return None
+
+    def _save_conv_id(self, conv_id: str | None) -> None:
+        if not conv_id:
+            self.conv_file.unlink(missing_ok=True)
+            return
+        tmp = self.conv_file.with_suffix(".tmp")
+        tmp.write_text(str(conv_id).strip(), encoding="utf-8")
+        os.replace(tmp, self.conv_file)
+
+    def _clear_conv_id(self) -> None:
+        self.conv_file.unlink(missing_ok=True)
+
+    def _active_drafter(self) -> tuple[str, str]:
+        return resolve_draft_backend(
+            self.draft_backend,
+            self.gemini_api_key,
+            agy_bin=self.agy_bin,
+            gemini_model=self.gemini_model,
+            agy_model=self.agy_model,
+        )
 
     def _load_offset(self) -> int:
         try:
@@ -247,7 +292,7 @@ class HandwritingBot:
         self.tg.send_message(chat_id, preview, reply_markup=_draft_keyboard())
 
     def _handle_draft_error(self, chat_id: str, exc: Exception) -> None:
-        if isinstance(exc, RateLimitError):
+        if isinstance(exc, (RateLimitError, AgyAuthError)):
             self.tg.send_message(chat_id, str(exc))
         elif isinstance(exc, (DraftError, ValueError)):
             self.tg.send_message(chat_id, f"Draft issue: {exc}")
@@ -280,7 +325,11 @@ class HandwritingBot:
             )
             draft = self._load_draft()
             draft_state = f"{draft.get('title', 'active')} ({len(draft.get('blocks') or [])} blocks)" if draft else "none"
-            self.tg.send_message(chat_id, f"GPU ({st['session_name']}): {gpu_state}\nActive draft: {draft_state}")
+            d_backend, d_model = self._active_drafter()
+            self.tg.send_message(
+                chat_id,
+                f"Drafter: {d_backend} ({d_model})\nGPU ({st['session_name']}): {gpu_state}\nActive draft: {draft_state}",
+            )
             return
 
         if text == "/stopgpu":
@@ -311,15 +360,22 @@ class HandwritingBot:
                 dl_name, blob = self.tg.download_file(file_id)
                 use_name = filename if Path(filename).suffix else dl_name
                 ing = ingest_bytes(use_name, blob, mime_type=mime)
+                d_backend, d_model = self._active_drafter()
+                meta: dict[str, Any] = {}
+                self._clear_conv_id()
                 spec = draft_spec(
                     self.gemini_api_key,
                     caption,
                     ingest=ing,
                     store=self.store,
                     profile=self._load_profile(),
-                    model=self.gemini_model,
+                    model=d_model,
+                    backend=d_backend,
+                    agy_bin=self.agy_bin,
+                    meta=meta,
                 )
                 self._save_draft(spec)
+                self._save_conv_id(meta.get("conversation_id") if d_backend == "agy" else None)
                 self._send_draft_preview(chat_id, spec, note=f"Ingested: {ing.summary}")
             except Exception as exc:
                 self._handle_draft_error(chat_id, exc)
@@ -340,6 +396,8 @@ class HandwritingBot:
 
         active = None if force_new else self._load_draft()
         try:
+            d_backend, d_model = self._active_drafter()
+            meta: dict[str, Any] = {}
             if active is not None:
                 self.tg.send_message(chat_id, "Revising draft...")
                 spec = revise_spec(
@@ -348,18 +406,27 @@ class HandwritingBot:
                     text,
                     store=self.store,
                     profile=self._load_profile(),
-                    model=self.gemini_model,
+                    model=d_model,
+                    backend=d_backend,
+                    agy_bin=self.agy_bin,
+                    conversation_id=self._load_conv_id() if d_backend == "agy" else None,
+                    meta=meta,
                 )
             else:
+                self._clear_conv_id()
                 self.tg.send_message(chat_id, "Drafting in timmy-voice...")
                 spec = draft_spec(
                     self.gemini_api_key,
                     text,
                     store=self.store,
                     profile=self._load_profile(),
-                    model=self.gemini_model,
+                    model=d_model,
+                    backend=d_backend,
+                    agy_bin=self.agy_bin,
+                    meta=meta,
                 )
             self._save_draft(spec)
+            self._save_conv_id(meta.get("conversation_id") if d_backend == "agy" else None)
             self._send_draft_preview(chat_id, spec)
         except Exception as exc:
             self._handle_draft_error(chat_id, exc)
@@ -437,15 +504,22 @@ class HandwritingBot:
                 else "Add slightly more clear step-by-step explanation while staying concise for handwriting and keeping timmy-voice."
             )
             try:
+                d_backend, d_model = self._active_drafter()
+                meta: dict[str, Any] = {}
                 spec = revise_spec(
                     self.gemini_api_key,
                     active,
                     instruction,
                     store=self.store,
                     profile=self._load_profile(),
-                    model=self.gemini_model,
+                    model=d_model,
+                    backend=d_backend,
+                    agy_bin=self.agy_bin,
+                    conversation_id=self._load_conv_id() if d_backend == "agy" else None,
+                    meta=meta,
                 )
                 self._save_draft(spec)
+                self._save_conv_id(meta.get("conversation_id") if d_backend == "agy" else None)
                 self._send_draft_preview(chat_id, spec)
             except Exception as exc:
                 self._handle_draft_error(chat_id, exc)
@@ -509,11 +583,17 @@ def main() -> int:
     token = (os.environ.get("NH_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     chat_id = (os.environ.get("NH_TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
     gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    draft_backend = (os.environ.get("NH_DRAFT_BACKEND") or "auto").strip().lower()
+    agy_bin = os.environ.get("NH_AGY_BIN", "").strip() or None
+    agy_model = os.environ.get("NH_AGY_MODEL", "").strip() or DEFAULT_AGY_MODEL
     if not token or not chat_id:
         print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID.", file=sys.stderr)
         return 1
-    if not gemini_key:
+    if draft_backend == "gemini" and not gemini_key:
         print("Missing GEMINI_API_KEY. Set it in /etc/oci-homelab/nh-bot.env.", file=sys.stderr)
+        return 1
+    if draft_backend == "auto" and not gemini_key and not resolve_agy_bin(agy_bin):
+        print("Missing both GEMINI_API_KEY and agy CLI binary.", file=sys.stderr)
         return 1
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -550,8 +630,15 @@ def main() -> int:
         state_dir=state_dir,
         colab_manager=colab,
         gemini_model=gemini_model,
+        draft_backend=draft_backend,
+        agy_bin=agy_bin,
+        agy_model=agy_model,
     )
-    print(f"[nh-bot] started (session={session_name}, idle_stop={idle_min}m, data={data_dir})", flush=True)
+    active_b, active_m = bot._active_drafter()
+    print(
+        f"[nh-bot] started (drafter={active_b}:{active_m}, session={session_name}, idle_stop={idle_min}m, data={data_dir})",
+        flush=True,
+    )
     bot.run_forever()
     return 0
 
