@@ -88,3 +88,47 @@ The model check needs installed dependencies and downloaded weights. Browser
 tests need Playwright Chromium and use isolated `.local` data. Documentation-only
 changes do not require rerunning the model or browser suite. Describe what was
 tested and what remains unverified when handing off work.
+
+## Post-approval release & sync workflow
+
+After the user approves any change (visual preview approved for rendering or
+handwriting changes, or explicit approval for code, bot, skill, or doc changes),
+complete all four sync targets in order:
+
+1. **ArchWindows / cross-OS sync (`SYNC-STATE.md`):** Update `SYNC-STATE.md`
+   (OS, timestamp, `Branch: main`, `Git Status: pushed (...)`, concise
+   `Next / Notes`) and run `git diff --check` plus checks appropriate to the
+   change. Never switch branches in place in this Syncthing-backed workspace;
+   `SYNC-STATE.md` and `ArchWindows/skills-optional/` sync to Windows via
+   Syncthing.
+2. **GitHub (`origin main`):** Stage only scoped tracked files (never `.local/`,
+   `data/`, profiles, weights, or PDFs), commit cleanly, and run
+   `git push origin main`.
+3. **SkillGate & ArchWindows skill sync (`natural-handwriting`):** Re-sync
+   `skills/natural-handwriting/` into `ArchWindows/skills-optional/natural-handwriting/`
+   (which Syncthing mirrors to Windows) via SkillGate (never `npx skills add -g`):
+   - Arch:
+     `uv run --directory /home/timsurreal/Documents/Workspace/Projects/Tools/skillgate skillgate install /home/timsurreal/Documents/Workspace/Projects/Tools/NaturalHandwriting --skill natural-handwriting --force`
+   - Windows:
+     `uv run --directory C:\Users\timsurreal\Documents\Workspace\Projects\Tools\skillgate skillgate install C:\Users\timsurreal\Documents\Workspace\Projects\Tools\NaturalHandwriting --skill natural-handwriting --force`
+   Verify `skills/natural-handwriting/SKILL.md` matches
+   `ArchWindows/skills-optional/natural-handwriting/SKILL.md` (`diff -u`).
+4. **OCI Telegram bot deploy (`oci-nh` / `nh-bot.service`):** Pull latest `main`
+   and update the service via SSH alias `oci-nh` (defined in local
+   `~/.ssh/config`; if missing on another device, ask the user rather than
+   hardcoding IPs or key paths in Git):
+   - Code, bot, or renderer changes:
+     `ssh oci-nh "git -C /opt/nh-bot/repo pull --ff-only && sudo systemctl restart nh-bot.service && sudo systemctl is-active nh-bot.service"`
+     and check `sudo journalctl -u nh-bot.service -n 15 --no-pager` for clean startup.
+   - If `deploy/oci/nh-bot.service` changed, run
+     `sudo install -m 0644 /opt/nh-bot/repo/deploy/oci/nh-bot.service /etc/systemd/system/nh-bot.service && sudo systemctl daemon-reload`
+     before restarting.
+   - If `deploy/oci/requirements-bot.txt` changed, run
+     `/opt/nh-bot/.venv/bin/pip install -q -r /opt/nh-bot/repo/deploy/oci/requirements-bot.txt`
+     before restarting.
+   - Docs-only changes (`AGENTS.md`, `README.md`, `SYNC-STATE.md`):
+     `ssh oci-nh "git -C /opt/nh-bot/repo pull --ff-only"` (no restart needed).
+   - Remote Colab GPU bundles auto-upload whenever `backend/*.py` hashes change;
+     no manual Colab push is required.
+
+Never commit raw IP addresses, usernames, or SSH key paths into tracked files.
