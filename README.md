@@ -156,7 +156,9 @@ Optional drafter env vars in `/etc/oci-homelab/nh-bot.env`: `NH_DRAFT_BACKEND=au
 | Command | Action |
 | --- | --- |
 | `/start` or `/help` | Show quick usage and supported file types |
-| `/status` | Check Colab T4 session state (warm/idle countdown/stopped) and active draft |
+| `/status` | Check active drafter/model, Colab T4 session state (warm/idle countdown/stopped), and active draft |
+| `/model` | Show inline model picker buttons, or send `/model helium\|neon\|carbon\|auto\|gemini\|<id>` to switch live (saved across restarts) |
+| `/login` | Sign in (or re-authenticate) Antigravity CLI (`agy login --no-browser`) directly from Telegram |
 | `/new` | Clear the active draft so the next prompt starts a fresh sheet |
 | `/new <prompt>` | Immediately start a fresh draft, replacing any active draft |
 | `/cancel` | Clear the active draft |

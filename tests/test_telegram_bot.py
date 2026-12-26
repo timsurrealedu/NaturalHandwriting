@@ -582,6 +582,182 @@ class TelegramBotTests(unittest.TestCase):
             bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/new"}})
             self.assertIsNone(bot._load_conv_id())
 
+    def test_model_command_persistence_and_callbacks(self):
+        self.assertEqual(drafter.parse_model_choice("helium"), ("agy", "gemini-helium-high"))
+        self.assertEqual(drafter.parse_model_choice("neon"), ("agy", "gemini-4-neon-high"))
+        self.assertEqual(drafter.parse_model_choice("auto"), ("auto", None))
+        self.assertEqual(drafter.parse_model_choice("gemini"), ("gemini", None))
+        self.assertEqual(drafter.parse_model_choice("gemini:gemini-3.8-flash"), ("gemini", "gemini-3.8-flash"))
+        self.assertEqual(drafter.parse_model_choice("agy:carbon"), ("agy", "gemini-4-carbon-high"))
+        self.assertEqual(drafter.parse_model_choice("custom-model-id"), ("agy", "custom-model-id"))
+        with self.assertRaises(ValueError):
+            drafter.parse_model_choice("unknown:foo")
+
+        class FakeTG:
+            def __init__(self):
+                self.messages = []
+                self.callbacks = []
+
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.messages.append((str(chat_id), text, reply_markup))
+
+            def answer_callback(self, cb_id, text=""):
+                self.callbacks.append((cb_id, text))
+
+        class FakeColab:
+            def status(self):
+                return {"session_name": "nh-oci", "active": False, "rendering": False, "idle_remaining_min": None}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tg = FakeTG()
+            with patch.object(telegram_bot, "is_agy_ready", return_value=True):
+                bot = telegram_bot.HandwritingBot(
+                    tg=tg,
+                    allowed_chat_id="12345",
+                    gemini_api_key="key",
+                    data_dir=root / "data",
+                    state_dir=root / "state",
+                    colab_manager=FakeColab(),
+                    draft_backend="auto",
+                )
+                bot._save_draft({"title": "KeepMe", "blocks": [{"kind": "text", "text": "Hi"}]})
+                bot._save_conv_id("old-conv")
+
+                # /model shows inline picker
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/model"}})
+                self.assertIn("inline_keyboard", tg.messages[-1][2])
+
+                # /model neon switches live, clears agy_conv.txt, keeps draft.json
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/model neon"}})
+                self.assertIn("gemini-4-neon-high", tg.messages[-1][1])
+                self.assertIsNone(bot._load_conv_id())
+                self.assertEqual(bot._load_draft()["title"], "KeepMe")
+
+                # Restarting bot loads persisted config.json
+                bot2 = telegram_bot.HandwritingBot(
+                    tg=tg,
+                    allowed_chat_id="12345",
+                    gemini_api_key="key",
+                    data_dir=root / "data",
+                    state_dir=root / "state",
+                    colab_manager=FakeColab(),
+                    draft_backend="auto",
+                )
+                self.assertEqual(bot2._active_drafter(), ("agy", "gemini-4-neon-high"))
+
+                # Inline button callback switches to Gemini REST
+                bot2.handle_update({
+                    "callback_query": {
+                        "id": "cbm",
+                        "data": "model:gemini:gemini-2.5-flash",
+                        "message": {"chat": {"id": 12345}},
+                    }
+                })
+                self.assertEqual(bot2._active_drafter(), ("gemini", "gemini-2.5-flash"))
+
+    def test_telegram_login_flow_and_auth_error_button(self):
+        import io
+
+        class FakeTG:
+            def __init__(self):
+                self.messages = []
+
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.messages.append((str(chat_id), text, reply_markup))
+
+            def answer_callback(self, cb_id, text=""):
+                pass
+
+        class FakeColab:
+            def status(self):
+                return {"session_name": "nh-oci", "active": False, "rendering": False, "idle_remaining_min": None}
+
+        class FakeProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self._written = []
+                orig_write = self.stdin.write
+                def _capture(s):
+                    self._written.append(s)
+                    return orig_write(s)
+                self.stdin.write = _capture
+                self.stdout_lines = iter([
+                    "Open this URL in a browser to sign in with Google:\n",
+                    "  https://accounts.google.com/o/oauth2/auth?client_id=test&scope=email\n",
+                    "Paste the authorization code and press Enter:\n",
+                ])
+                self.stdout = self
+                self._rc = None
+                self.terminated = False
+
+            def __iter__(self):
+                return self.stdout_lines
+
+            def read(self):
+                return "Signed in!\n"
+
+            def poll(self):
+                return self._rc
+
+            def wait(self, timeout=None):
+                if self._rc is None:
+                    self._rc = 0
+                return self._rc
+
+            def terminate(self):
+                self.terminated = True
+                self._rc = -15
+
+            def kill(self):
+                self.terminated = True
+                self._rc = -9
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tg = FakeTG()
+            bot = telegram_bot.HandwritingBot(
+                tg=tg,
+                allowed_chat_id="12345",
+                gemini_api_key="key",
+                data_dir=root / "data",
+                state_dir=root / "state",
+                colab_manager=FakeColab(),
+                draft_backend="auto",
+            )
+
+            # 1. AgyAuthError replies with Sign in button
+            bot._handle_draft_error("12345", drafter.AgyAuthError("Not signed in"))
+            self.assertEqual(
+                tg.messages[-1][2]["inline_keyboard"][0][0]["callback_data"],
+                "login:agy",
+            )
+
+            # 2. /login extracts OAuth URL; next plain-text msg goes to stdin, NOT drafter
+            proc1 = FakeProc()
+            with (
+                patch.object(telegram_bot, "resolve_agy_bin", return_value="/home/ubuntu/.local/bin/agy"),
+                patch.object(telegram_bot.subprocess, "Popen", return_value=proc1),
+                patch.object(telegram_bot, "is_agy_ready", return_value=True),
+                patch.object(telegram_bot, "draft_spec", side_effect=AssertionError("Must not draft during login")),
+            ):
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/login"}})
+                self.assertIn("https://accounts.google.com/o/oauth2/auth?client_id=test&scope=email", tg.messages[-1][1])
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "my-secret-code"}})
+                self.assertEqual("".join(proc1._written), "my-secret-code\n")
+                self.assertIn("Signed in to Antigravity!", tg.messages[-1][1])
+
+            # 3. /cancel aborts pending login cleanly
+            proc2 = FakeProc()
+            with (
+                patch.object(telegram_bot, "resolve_agy_bin", return_value="/home/ubuntu/.local/bin/agy"),
+                patch.object(telegram_bot.subprocess, "Popen", return_value=proc2),
+            ):
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/login"}})
+                bot.handle_update({"message": {"chat": {"id": 12345}, "text": "/cancel"}})
+                self.assertTrue(proc2.terminated)
+                self.assertIn("cancelled", tg.messages[-1][1].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

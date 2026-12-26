@@ -5,7 +5,9 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -21,10 +23,13 @@ from .colab_manager import ColabAuthError, ColabRenderManager
 from .drafter import (
     AgyAuthError,
     DEFAULT_AGY_MODEL,
+    DEFAULT_GEMINI_MODEL,
     DraftError,
     RateLimitError,
     draft_spec,
     format_spec_preview,
+    is_agy_ready,
+    parse_model_choice,
     resolve_agy_bin,
     resolve_draft_backend,
     revise_spec,
@@ -175,6 +180,36 @@ def _slate_keyboard(job_id: str) -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": "Send .slate-notebook", "callback_data": f"slate:{job_id}"}]]}
 
 
+def _model_keyboard() -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Helium High", "callback_data": "model:agy:gemini-helium-high"},
+                {"text": "Helium Med", "callback_data": "model:agy:gemini-helium-medium"},
+            ],
+            [
+                {"text": "Neon High", "callback_data": "model:agy:gemini-4-neon-high"},
+                {"text": "Carbon High", "callback_data": "model:agy:gemini-4-carbon-high"},
+            ],
+            [
+                {"text": "Hydrogen High", "callback_data": "model:agy:gemini-4-hydrogen-high"},
+                {"text": "Gemini REST", "callback_data": f"model:gemini:{DEFAULT_GEMINI_MODEL}"},
+            ],
+            [
+                {"text": "Auto (Pro/Fallback)", "callback_data": "model:auto:"},
+            ],
+        ]
+    }
+
+
+def _login_keyboard() -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": "Sign in to Antigravity", "callback_data": "login:agy"}]]}
+
+
+_OAUTH_URL_RE = re.compile(r"https://\S+")
+_LOGIN_TIMEOUT_SEC = 300.0
+
+
 class HandwritingBot:
     def __init__(
         self,
@@ -201,13 +236,25 @@ class HandwritingBot:
         self.jobs_dir = self.state_dir / "jobs"
         self.draft_file = self.state_dir / "draft.json"
         self.conv_file = self.state_dir / "agy_conv.txt"
+        self.config_file = self.state_dir / "config.json"
         self.offset_file = self.state_dir / "offset.txt"
         self.colab = colab_manager
         self.store = Store(self.data_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._draft_lock = threading.Lock()
+        self._login_lock = threading.Lock()
+        self._login_proc: subprocess.Popen[str] | None = None
+        self._login_timer: threading.Timer | None = None
+        self._login_deadline: float = 0.0
         self._render_thread: threading.Thread | None = None
+        saved_cfg = self._load_config()
+        if isinstance(saved_cfg.get("draft_backend"), str) and saved_cfg["draft_backend"].strip():
+            self.draft_backend = saved_cfg["draft_backend"].strip().lower()
+        if isinstance(saved_cfg.get("agy_model"), str) and saved_cfg["agy_model"].strip():
+            self.agy_model = saved_cfg["agy_model"].strip()
+        if isinstance(saved_cfg.get("gemini_model"), str) and saved_cfg["gemini_model"].strip():
+            self.gemini_model = saved_cfg["gemini_model"].strip()
 
     def _is_allowed(self, chat_id: Any) -> bool:
         return str(chat_id).strip() == self.allowed_chat_id
@@ -256,6 +303,195 @@ class HandwritingBot:
     def _clear_conv_id(self) -> None:
         self.conv_file.unlink(missing_ok=True)
 
+    def _load_config(self) -> dict[str, Any]:
+        if not self.config_file.is_file():
+            return {}
+        try:
+            obj = json.loads(self.config_file.read_text(encoding="utf-8"))
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_config(self) -> None:
+        payload = {
+            "draft_backend": self.draft_backend,
+            "agy_model": self.agy_model,
+            "gemini_model": self.gemini_model,
+        }
+        tmp = self.config_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, self.config_file)
+
+    def _apply_model_choice(self, backend: str, model: str | None) -> tuple[str, str]:
+        self.draft_backend = backend
+        if backend == "agy" and model:
+            self.agy_model = model
+        elif backend == "gemini" and model:
+            self.gemini_model = model
+        self._save_config()
+        self._clear_conv_id()
+        return self._active_drafter()
+
+    def _format_model_confirmation(self, chat_id: str, chosen_backend: str, active_backend: str, active_model: str) -> None:
+        if chosen_backend == "agy" and not is_agy_ready(self.agy_bin):
+            self.tg.send_message(
+                chat_id,
+                f"Model set to agy ({self.agy_model}), but Antigravity CLI is not signed in yet. Tap below or send /login.",
+                reply_markup=_login_keyboard(),
+            )
+            return
+        note = f" (configured: {self.draft_backend})" if self.draft_backend == "auto" else ""
+        self.tg.send_message(chat_id, f"Active drafter: {active_backend} ({active_model}){note}")
+
+    def _has_pending_login(self) -> bool:
+        with self._login_lock:
+            if self._login_proc is None:
+                return False
+            if self._login_proc.poll() is not None or time.monotonic() >= self._login_deadline:
+                return False
+            return True
+
+    def _abort_login_unlocked(self) -> bool:
+        had = self._login_proc is not None
+        if self._login_timer is not None:
+            self._login_timer.cancel()
+            self._login_timer = None
+        proc = self._login_proc
+        self._login_proc = None
+        self._login_deadline = 0.0
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return had
+
+    def _abort_login(self) -> bool:
+        with self._login_lock:
+            return self._abort_login_unlocked()
+
+    def _start_agy_login(self, chat_id: str) -> None:
+        agy_path = resolve_agy_bin(self.agy_bin)
+        if not agy_path:
+            self.tg.send_message(chat_id, "Antigravity CLI (agy) is not installed on this host.")
+            return
+        self._abort_login()
+        try:
+            proc = subprocess.Popen(
+                [agy_path, "login", "--no-browser"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception as exc:
+            self.tg.send_message(chat_id, f"Failed to start agy login: {exc}")
+            return
+
+        lines: list[str] = []
+        found_url: list[str] = []
+        url_event = threading.Event()
+
+        def _reader() -> None:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    lines.append(line)
+                    m = _OAUTH_URL_RE.search(line)
+                    if m and not found_url:
+                        found_url.append(m.group(0).rstrip(".,);"))
+                        url_event.set()
+                        return
+            finally:
+                url_event.set()
+
+        reader_t = threading.Thread(target=_reader, daemon=True)
+        reader_t.start()
+        url_event.wait(timeout=15.0)
+
+        if found_url:
+            with self._login_lock:
+                self._login_proc = proc
+                self._login_deadline = time.monotonic() + _LOGIN_TIMEOUT_SEC
+                timer = threading.Timer(_LOGIN_TIMEOUT_SEC, self._abort_login)
+                timer.daemon = True
+                self._login_timer = timer
+                timer.start()
+            self.tg.send_message(
+                chat_id,
+                "Open this URL in your browser and sign in with your Google AI Pro account:\n\n"
+                f"{found_url[0]}\n\n"
+                "Then reply here with the authorization code (or full callback URL) within 5 minutes. Send /cancel to abort.",
+            )
+            return
+
+        rc = proc.poll()
+        if rc is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+            rc = proc.poll()
+        joined = "".join(lines).strip()
+        if rc == 0 or "already signed in" in joined.lower():
+            d_backend, d_model = self._active_drafter()
+            self.tg.send_message(chat_id, f"Already signed in to Antigravity. Active drafter: {d_backend} ({d_model})")
+            return
+        msg_tail = joined[-300:] if joined else "no sign-in URL returned"
+        self.tg.send_message(chat_id, f"Could not start Antigravity login: {msg_tail}")
+
+    def _complete_agy_login(self, chat_id: str, code_input: str) -> None:
+        with self._login_lock:
+            proc = self._login_proc
+            deadline = self._login_deadline
+            timer = self._login_timer
+            self._login_proc = None
+            self._login_timer = None
+            self._login_deadline = 0.0
+        if timer is not None:
+            timer.cancel()
+        if proc is None or proc.poll() is not None or time.monotonic() >= deadline:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self.tg.send_message(chat_id, "Login session expired. Send /login to start a new sign-in.")
+            return
+
+        cleaned_code = code_input.strip()
+        if not cleaned_code:
+            self.tg.send_message(chat_id, "Empty code. Send /login to try again.")
+            return
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(cleaned_code + "\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            out_rest = proc.stdout.read() if proc.stdout is not None else ""
+            rc = proc.wait(timeout=30.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            self.tg.send_message(chat_id, "Antigravity login timed out or failed. Send /login to retry.")
+            return
+
+        if rc == 0 and is_agy_ready(self.agy_bin):
+            d_backend, d_model = self._active_drafter()
+            self.tg.send_message(chat_id, f"Signed in to Antigravity! Active drafter: {d_backend} ({d_model}).")
+            return
+        tail = (out_rest or "").strip().splitlines()
+        detail = tail[-1][:180] if tail else f"exit code {rc}"
+        self.tg.send_message(chat_id, f"Antigravity login failed ({detail}). Send /login to retry.")
+
     def _active_drafter(self) -> tuple[str, str]:
         return resolve_draft_backend(
             self.draft_backend,
@@ -292,7 +528,9 @@ class HandwritingBot:
         self.tg.send_message(chat_id, preview, reply_markup=_draft_keyboard())
 
     def _handle_draft_error(self, chat_id: str, exc: Exception) -> None:
-        if isinstance(exc, (RateLimitError, AgyAuthError)):
+        if isinstance(exc, AgyAuthError):
+            self.tg.send_message(chat_id, str(exc), reply_markup=_login_keyboard())
+        elif isinstance(exc, RateLimitError):
             self.tg.send_message(chat_id, str(exc))
         elif isinstance(exc, (DraftError, ValueError)):
             self.tg.send_message(chat_id, f"Draft issue: {exc}")
@@ -314,8 +552,33 @@ class HandwritingBot:
                 "NaturalHandwriting bot ready.\n"
                 f"Send {SUPPORTED_DESC} or a prompt to draft in timmy-voice.\n"
                 "Reply with text to revise the active draft before rendering.\n"
-                "Commands: /status, /stopgpu, /new <prompt>, /cancel",
+                "Commands: /status, /model, /login, /stopgpu, /new <prompt>, /cancel",
             )
+            return
+
+        if text == "/model" or text.startswith("/model "):
+            arg = text[6:].strip()
+            if not arg:
+                d_backend, d_model = self._active_drafter()
+                self.tg.send_message(
+                    chat_id,
+                    f"Active drafter: {d_backend} ({d_model})\n"
+                    f"Mode: {self.draft_backend}\n"
+                    "Tap a button or send: /model helium|neon|carbon|hydrogen|auto|gemini|<model-id>",
+                    reply_markup=_model_keyboard(),
+                )
+                return
+            try:
+                chosen_b, chosen_m = parse_model_choice(arg)
+            except ValueError as exc:
+                self.tg.send_message(chat_id, str(exc), reply_markup=_model_keyboard())
+                return
+            active_b, active_m = self._apply_model_choice(chosen_b, chosen_m)
+            self._format_model_confirmation(chat_id, chosen_b, active_b, active_m)
+            return
+
+        if text == "/login":
+            self._start_agy_login(chat_id)
             return
 
         if text == "/status":
@@ -338,9 +601,18 @@ class HandwritingBot:
             return
 
         if text == "/cancel":
+            if self._abort_login():
+                self.tg.send_message(chat_id, "Antigravity login cancelled.")
+                return
             self._clear_draft()
             self.tg.send_message(chat_id, "Active draft cleared.")
             return
+
+        # Route plain-text authorization code reply to pending /login session.
+        if text and not text.startswith("/") and not msg.get("document") and not msg.get("photo"):
+            if self._has_pending_login():
+                self._complete_agy_login(chat_id, text)
+                return
 
         # File or photo upload
         doc = msg.get("document")
@@ -473,7 +745,28 @@ class HandwritingBot:
             return
         data = str(cb.get("data") or "")
 
+        if data == "login:agy":
+            self.tg.answer_callback(cb_id, "Starting Antigravity login...")
+            self._start_agy_login(chat_id)
+            return
+
+        if data.startswith("model:"):
+            parts = data.split(":", 2)
+            chosen_b = parts[1].strip().lower() if len(parts) > 1 else "auto"
+            chosen_m = parts[2].strip() if len(parts) > 2 and parts[2].strip() else None
+            if chosen_b not in ("auto", "agy", "gemini"):
+                self.tg.answer_callback(cb_id, "Invalid model")
+                return
+            active_b, active_m = self._apply_model_choice(chosen_b, chosen_m)
+            self.tg.answer_callback(cb_id, f"Switched to {active_b}")
+            self._format_model_confirmation(chat_id, chosen_b, active_b, active_m)
+            return
+
         if data == "cancel":
+            if self._abort_login():
+                self.tg.answer_callback(cb_id, "Login cancelled")
+                self.tg.send_message(chat_id, "Antigravity login cancelled.")
+                return
             self._clear_draft()
             self.tg.answer_callback(cb_id, "Draft cleared")
             self.tg.send_message(chat_id, "Draft cleared.")

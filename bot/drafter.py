@@ -22,6 +22,16 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_AGY_MODEL = "gemini-helium-high"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
+MODEL_ALIASES: dict[str, str] = {
+    "helium": "gemini-helium-high",
+    "helium-med": "gemini-helium-medium",
+    "helium-low": "gemini-helium-low",
+    "neon": "gemini-4-neon-high",
+    "neon-med": "gemini-4-neon-medium",
+    "carbon": "gemini-4-carbon-high",
+    "hydrogen": "gemini-4-hydrogen-high",
+}
+
 _MIME_EXT = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -175,6 +185,32 @@ def resolve_draft_backend(
             return "gemini", g_model
         return "agy", a_model
     raise DraftError(f"Unsupported NH_DRAFT_BACKEND: {mode!r} (use auto, agy, or gemini).")
+
+
+def parse_model_choice(raw: str) -> tuple[str, str | None]:
+    """Parse '/model <choice>' into (backend, model_id_or_none)."""
+    val = (raw or "").strip()
+    if not val:
+        raise ValueError("Provide a model name or alias (e.g. helium, neon, carbon, auto, gemini).")
+    low = val.lower()
+    if low == "auto":
+        return "auto", None
+    if low == "gemini":
+        return "gemini", None
+    if low == "agy":
+        return "agy", None
+    if ":" in val:
+        prefix, rest = val.split(":", 1)
+        p_low = prefix.strip().lower()
+        rest_s = rest.strip()
+        if p_low == "gemini":
+            return "gemini", (rest_s or None)
+        if p_low == "agy":
+            return "agy", (MODEL_ALIASES.get(rest_s.lower(), rest_s) if rest_s else None)
+        if p_low == "auto":
+            return "auto", None
+        raise ValueError(f"Unknown backend prefix: {prefix!r} (use agy, gemini, or auto).")
+    return "agy", MODEL_ALIASES.get(low, val)
 
 
 def _snake_to_camel(match: re.Match[str]) -> str:
@@ -470,7 +506,7 @@ def _call_agy(
     low = combined.lower()
     if proc.returncode != 0:
         if any(m in low for m in _AGY_AUTH_MARKERS):
-            raise AgyAuthError("Antigravity CLI is not signed in. SSH into OCI and run: ~/.local/bin/agy login --no-browser")
+            raise AgyAuthError("Antigravity CLI is not signed in. Send /login in Telegram (or run ~/.local/bin/agy login --no-browser on OCI).")
         if any(m in low for m in _AGY_RATE_MARKERS):
             raise RateLimitError("Antigravity CLI quota/rate limit reached. Wait and retry.")
         raise DraftError(f"Antigravity CLI error ({proc.returncode}): {combined[-400:]}")
@@ -480,7 +516,7 @@ def _call_agy(
     resp_text = str(env.get("response") or "").strip()
     if status and status != "SUCCESS" and not resp_text:
         if any(m in low for m in _AGY_AUTH_MARKERS):
-            raise AgyAuthError("Antigravity CLI is not signed in. SSH into OCI and run: ~/.local/bin/agy login --no-browser")
+            raise AgyAuthError("Antigravity CLI is not signed in. Send /login in Telegram (or run ~/.local/bin/agy login --no-browser on OCI).")
         if any(m in low for m in _AGY_RATE_MARKERS):
             raise RateLimitError("Antigravity CLI quota/rate limit reached. Wait and retry.")
         raise DraftError(f"Antigravity CLI returned status {status}: {str(env)[:300]}")
