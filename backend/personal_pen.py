@@ -37,8 +37,9 @@ class PersonalStrokePen:
         self._resident = False
         self._on_device = False
         if self.device == 'cuda':
-            self._amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-            self._use_bf16 = bool(torch.cuda.is_bf16_supported())
+            native_bf16 = ocr_verifier._cuda_native_bf16(torch)
+            self._amp_dtype = torch.bfloat16 if native_bf16 else None
+            self._use_bf16 = native_bf16
         else:
             cpu_bf16 = ocr_verifier._cpu_bf16_supported(torch)
             self._amp_dtype = torch.bfloat16 if cpu_bf16 else None
@@ -640,18 +641,44 @@ class PersonalStrokePen:
                         self.stats['r1_pass'] += 1
                     return best_p_rows
 
+            tried_allcaps_stitch = False
+
             def _try_allcaps_stitch():
-                nonlocal best_rows, best_ver, best_rank
+                nonlocal best_rows, best_ver, best_rank, tried_allcaps_stitch
+                if tried_allcaps_stitch:
+                    return None, False
+                tried_allcaps_stitch = True
                 best_st = None
                 for attempt_off in (52103, 52103 + 17011):
-                    parts = []
-                    for ch_i, ch in enumerate(text):
+                    parts = [None] * len(text)
+                    batch_misses = []
+                    if len(text) >= 2 and self.device == 'cuda':
+                        ch_items = [
+                            (ch, [seed + attempt_off + ch_i * 1307 + j * 1009 for j in range(4)])
+                            for ch_i, ch in enumerate(text)
+                        ]
+                        ch_style = (base_idx + (0 if attempt_off == 52103 else 1)) % max(1, len(self.styles))
+                        grouped_ch = self._sample_multi_word_batch(
+                            ch_items, cfg_scale=min(2.35, self.cfg_scale + 0.3), style_index=ch_style, cancel=cancel,
+                        )
+                        for ch_i, ch in enumerate(text):
+                            cands_ch = grouped_ch[ch_i]
+                            vers_ch = verifier.verify_batch([c[0] for c in cands_ch], ch)
+                            clean_ch = [(_rank(a, v), r) for (r, a, _), v in zip(cands_ch, vers_ch) if v.get('clean_pass')]
+                            if clean_ch:
+                                parts[ch_i] = (ch, max(clean_ch, key=lambda t: t[0])[1])
+                            else:
+                                batch_misses.append(ch_i)
+                    else:
+                        batch_misses = list(range(len(text)))
+                    for ch_i in batch_misses:
+                        ch = text[ch_i]
                         ch_style = (base_idx + ch_i + (0 if attempt_off == 52103 else 1)) % max(1, len(self.styles))
                         ch_rows = self._write_luhman(
                             ch, seed + attempt_off + ch_i * 1307, cancel=cancel, progress=None,
                             style_index=ch_style, _depth=1,
                         )
-                        parts.append((ch, ch_rows))
+                        parts[ch_i] = (ch, ch_rows)
                     stitched = self._stitch_allcaps_letters(parts, seed=seed + attempt_off)
                     if stitched is None:
                         continue
@@ -785,10 +812,19 @@ class PersonalStrokePen:
                 else:
                     mid = len(text) // 2
                     split_candidates.append((text[:mid], text[mid:], dig_gap))
-                    if len(text) >= 6:
+                    if len(text) >= 6 and not fast_mode:
                         split_candidates.append((text[:mid - 1], text[mid - 1:], dig_gap))
                     if text.isupper() and len(text) == 4:
                         split_candidates.append((text[:3], text[3:], 0.50))
+
+                seen_splits = set()
+                dedup_splits = []
+                for sc in split_candidates:
+                    key = (sc[0], sc[1])
+                    if key not in seen_splits:
+                        seen_splits.add(key)
+                        dedup_splits.append(sc)
+                split_candidates = dedup_splits
 
                 for sp_i, (l_txt, r_txt, gap_sp) in enumerate(split_candidates):
                     l_rows = self._write_luhman(l_txt, seed + 24509 + sp_i * 2003, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
@@ -850,7 +886,7 @@ class PersonalStrokePen:
                             return joined_tail
                         if jt_ver['edit_sim'] >= best_ver['edit_sim'] + 0.05:
                             best_rows, best_ver = joined_tail, jt_ver
-                    else:
+                    elif not fast_mode:
                         acc4_b = self._write_luhman(chunks4[0], seed + 48121, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                         for ck_i, ck in enumerate(chunks4[1:], start=1):
                             nxt4_b = self._write_luhman(ck, seed + 48121 + ck_i * 1009, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
@@ -861,7 +897,7 @@ class PersonalStrokePen:
                             return acc4_b
                         if j4b_ver['edit_sim'] >= best_ver['edit_sim'] + 0.10:
                             best_rows, best_ver = acc4_b, j4b_ver
-                elif len(text) == 3 and _depth == 0:
+                elif len(text) == 3 and _depth == 0 and not (fast_mode and best_ver['edit_sim'] >= 0.67):
                     r1 = self._write_luhman(text[0], seed + 33149, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r2 = self._write_luhman(text[1], seed + 34157, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
                     r3 = self._write_luhman(text[2], seed + 35171, cancel=cancel, progress=None, style_index=style_index, _depth=_depth + 1)
@@ -877,7 +913,7 @@ class PersonalStrokePen:
                         best_rows, best_ver = joined3, j3_ver
 
             # Round 4: 2-char retry sweeping remaining unused style anchors
-            if len(text) == 2:
+            if len(text) == 2 and _depth == 0:
                 for offset, s_base in ((6, 36187), (7, 40213)):
                     alt_style2 = (base_idx + offset) % max(1, len(self.styles))
                     cands4 = self._sample_batch(
@@ -989,8 +1025,8 @@ class PersonalStrokePen:
             grouped[item_i] = out
         return grouped
 
-    def write_words_batch(self, word_seed_pairs, cancel=None, style_index=None):
-        """Synthesize multiple single words together using batched Round 1 + single-word fallback."""
+    def write_words_batch(self, word_seed_pairs, cancel=None, style_index=None, progress=None):
+        """Synthesize multiple single words together using batched Round 1 + batched Round 2 + single-word fallback."""
         if not word_seed_pairs:
             return []
         if not self.is_luhman or not ocr_verifier.is_available():
@@ -998,6 +1034,8 @@ class PersonalStrokePen:
 
         results = [None] * len(word_seed_pairs)
         buckets = {}
+        direct_fallbacks = []
+        r1_misses = []
         fallback_indices = []
         for idx_p, (w, s) in enumerate(word_seed_pairs):
             if 1 <= len(w) <= 110 and ' ' not in w and all(c in CHARS for c in w):
@@ -1005,7 +1043,7 @@ class PersonalStrokePen:
                 slen = self._numeric_step_length(w) if is_num_m else self._word_step_length(w)
                 buckets.setdefault(slen // 16, []).append((idx_p, w, s))
             else:
-                fallback_indices.append(idx_p)
+                direct_fallbacks.append(idx_p)
 
         verifier = ocr_verifier.get_verifier()
         base_idx = 0 if not self.styles else ((style_index if style_index is not None else int(word_seed_pairs[0][1])) % len(self.styles))
@@ -1022,40 +1060,84 @@ class PersonalStrokePen:
                 + 0.30 * attn_score
             )
 
+        def _pick_accepted(w, cands, vers):
+            is_num_w = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
+            strict_w = is_num_w or is_all_caps_word(w) or (len(w) == 1 and w.isupper())
+            clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('clean_pass')]
+            if not clean and fast_mode and not strict_w:
+                cand_pass = [(_rank(attn_sc, ver), ver, rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
+                if cand_pass:
+                    best_cp = max(cand_pass, key=lambda t: t[0])
+                    if not (w.startswith('K') and len(w) >= 2 and best_cp[1].get('neatness', 0.0) < -1.35):
+                        clean = [(best_cp[0], best_cp[2])]
+            return max(clean, key=lambda t: t[0])[1] if clean else None
+
         batch_words = 16 if self.device == 'cuda' else 4
         fast_mode = bool(getattr(self, 'fast_mode', False))
         was_resident = getattr(self, '_resident', False)
+        total_words = len(word_seed_pairs)
+        done_r1 = 0
         self.pin_to_device()
         try:
             for b_items in buckets.values():
                 for start in range(0, len(b_items), batch_words):
                     chunk = b_items[start:start + batch_words]
                     if len(chunk) == 1:
-                        fallback_indices.append(chunk[0][0])
+                        direct_fallbacks.append(chunk[0][0])
                         continue
                     batch_in = [(w, [s + j * 1009 for j in range(4)]) for _, w, s in chunk]
                     grouped = self._sample_multi_word_batch(batch_in, cfg_scale=self.cfg_scale, style_index=base_idx, cancel=cancel)
-                    for local_i, (orig_i, w, _) in enumerate(chunk):
+                    for local_i, (orig_i, w, s) in enumerate(chunk):
                         cands = grouped[local_i]
                         vers = verifier.verify_batch([c[0] for c in cands], w)
-                        is_num_w = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
-                        strict_w = is_num_w or is_all_caps_word(w) or (len(w) == 1 and w.isupper())
-                        clean = [(_rank(attn_sc, ver), rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('clean_pass')]
-                        if not clean and fast_mode and not strict_w:
-                            cand_pass = [(_rank(attn_sc, ver), ver, rows) for (rows, attn_sc, _), ver in zip(cands, vers) if ver.get('passed')]
-                            if cand_pass:
-                                best_cp = max(cand_pass, key=lambda t: t[0])
-                                if not (w.startswith('K') and len(w) >= 2 and best_cp[1].get('neatness', 0.0) < -1.35):
-                                    clean = [(best_cp[0], best_cp[2])]
-                        if clean:
+                        accepted = _pick_accepted(w, cands, vers)
+                        if accepted is not None:
                             self.stats['total'] += 1
                             self.stats['r1_pass'] += 1
-                            results[orig_i] = max(clean, key=lambda t: t[0])[1]
+                            results[orig_i] = accepted
                         else:
-                            fallback_indices.append(orig_i)
+                            r1_misses.append((orig_i, w, s))
+                    done_r1 += len(chunk)
+                    if progress:
+                        progress(f'Batch R1: {done_r1}/{total_words} words ({len(r1_misses)} to retry)')
 
-            for orig_i in fallback_indices:
+            # Batched Round 2 for Round 1 misses (sharper CFG + shifted style anchor)
+            if r1_misses:
+                r2_buckets = {}
+                for orig_i, w, s in r1_misses:
+                    is_num_m = len(w) >= 2 and any(c.isdigit() for c in w) and all(c in '0123456789.-,' for c in w)
+                    slen = self._numeric_step_length(w) if is_num_m else self._word_step_length(w)
+                    r2_buckets.setdefault(slen // 16, []).append((orig_i, w, s))
+                r2_style = (base_idx + 1) % max(1, len(self.styles))
+                r2_cfg = min(2.4, self.cfg_scale + 0.35)
+                r2_done = 0
+                for b_items in r2_buckets.values():
+                    for start in range(0, len(b_items), batch_words):
+                        chunk = b_items[start:start + batch_words]
+                        if len(chunk) == 1:
+                            fallback_indices.append(chunk[0][0])
+                            continue
+                        batch_in = [(w, [s + 6053 + j * 1009 for j in range(4)]) for _, w, s in chunk]
+                        grouped = self._sample_multi_word_batch(batch_in, cfg_scale=r2_cfg, style_index=r2_style, cancel=cancel)
+                        for local_i, (orig_i, w, _) in enumerate(chunk):
+                            cands = grouped[local_i]
+                            vers = verifier.verify_batch([c[0] for c in cands], w)
+                            accepted = _pick_accepted(w, cands, vers)
+                            if accepted is not None:
+                                self.stats['total'] += 1
+                                self.stats['r2_pass'] += 1
+                                results[orig_i] = accepted
+                            else:
+                                fallback_indices.append(orig_i)
+                        r2_done += len(chunk)
+                        if progress:
+                            progress(f'Batch R2: {r2_done}/{len(r1_misses)} misses ({len(fallback_indices)} remaining)')
+
+            fallback_indices = direct_fallbacks + fallback_indices
+            for fb_i, orig_i in enumerate(fallback_indices, start=1):
                 w, s = word_seed_pairs[orig_i]
+                if progress:
+                    progress(f'Fallback {fb_i}/{len(fallback_indices)}: {w}')
                 results[orig_i] = self._write_luhman(w, s, cancel=cancel, style_index=style_index)
         finally:
             if not was_resident:

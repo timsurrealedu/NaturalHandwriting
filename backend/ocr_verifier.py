@@ -18,6 +18,17 @@ def _cpu_bf16_supported(torch_mod) -> bool:
         return False
 
 
+def _cuda_native_bf16(torch_mod) -> bool:
+    """Return True only for hardware-native CUDA bfloat16 (sm_80+), excluding software emulation on T4."""
+    try:
+        return bool(torch_mod.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        try:
+            return bool(torch_mod.cuda.get_device_capability()[0] >= 8)
+        except Exception:
+            return False
+
+
 def is_available() -> bool:
     """Return True if optional PARSeq verifier dependencies are importable without loading them."""
     try:
@@ -1516,7 +1527,7 @@ class WordVerifier:
         if device == 'cuda':
             bf16_ctx = self.torch.amp.autocast(
                 'cuda',
-                dtype=self.torch.bfloat16 if self.torch.cuda.is_bf16_supported() else self.torch.float16,
+                dtype=self.torch.bfloat16 if _cuda_native_bf16(self.torch) else self.torch.float16,
             )
         else:
             bf16_ctx = (

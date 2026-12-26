@@ -539,7 +539,12 @@ class Builder:
         self._doc_prefetched=True
         if len(pairs)<2:
             return
-        rows_list=self.personal_pen.write_words_batch(pairs,cancel=self.cancel,style_index=self.anchor_style_idx)
+        rows_list=self.personal_pen.write_words_batch(
+            pairs,
+            cancel=self.cancel,
+            style_index=self.anchor_style_idx,
+            progress=(lambda msg: self.progress(0, msg, 0.0)) if self.progress else None,
+        )
         for (word,_),rows in zip(pairs,rows_list):
             self._prefetched_words.setdefault(word,deque()).append(rows)
 
@@ -564,7 +569,12 @@ class Builder:
                             pairs.append((piece,int.from_bytes(h[:4],'big')))
         if len(pairs)<2:
             return
-        rows_list=self.personal_pen.write_words_batch(pairs,cancel=self.cancel,style_index=self.anchor_style_idx)
+        rows_list=self.personal_pen.write_words_batch(
+            pairs,
+            cancel=self.cancel,
+            style_index=self.anchor_style_idx,
+            progress=(lambda msg: self.progress(0, msg, 0.0)) if self.progress else None,
+        )
         for (word,_),rows in zip(pairs,rows_list):
             self._prefetched_words.setdefault(word,deque()).append(rows)
 

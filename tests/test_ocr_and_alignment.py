@@ -2043,6 +2043,106 @@ class OcrAndAlignmentTests(unittest.TestCase):
             d_h = max(p[1] for p in out_dyn[1]) - min(p[1] for p in out_dyn[1])
             self.assertGreater(d_h, 1.45 * med_am)
 
+    def test_cuda_native_bf16_excludes_emulated_t4(self):
+        from types import SimpleNamespace
+        from backend.ocr_verifier import _cuda_native_bf16
+
+        t4_torch = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_bf16_supported=lambda including_emulation=True: bool(including_emulation),
+                get_device_capability=lambda: (7, 5),
+            )
+        )
+        self.assertFalse(_cuda_native_bf16(t4_torch))
+
+        ampere_torch = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_bf16_supported=lambda including_emulation=True: True,
+                get_device_capability=lambda: (8, 0),
+            )
+        )
+        self.assertTrue(_cuda_native_bf16(ampere_torch))
+
+        legacy_t4 = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_bf16_supported=lambda: True,
+                get_device_capability=lambda: (7, 5),
+            )
+        )
+        self.assertFalse(_cuda_native_bf16(legacy_t4))
+
+        legacy_a100 = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_bf16_supported=lambda: True,
+                get_device_capability=lambda: (8, 0),
+            )
+        )
+        self.assertTrue(_cuda_native_bf16(legacy_a100))
+
+    def test_write_words_batch_runs_batched_round2_before_fallback(self):
+        from unittest.mock import patch
+        import numpy as np
+        from backend import ocr_verifier
+        from backend.personal_pen import PersonalStrokePen
+
+        pen = object.__new__(PersonalStrokePen)
+        pen.is_luhman = True
+        pen.device = 'cpu'
+        pen.fast_mode = True
+        pen.cfg_scale = 1.7
+        pen.styles = [None, None]
+        pen.steps_per_char = 16.5
+        pen._resident = True
+        pen.stats = {'total': 0, 'r1_pass': 0, 'r2_pass': 0, 'r3_split_pass': 0, 'r4_pass': 0, 'fallback': []}
+        pen.pin_to_device = lambda: None
+        pen.release_device = lambda: None
+
+        batch_calls = []
+
+        def fake_multi(items, cfg_scale=None, style_index=None, cancel=None):
+            batch_calls.append((len(items), style_index, cfg_scale))
+            return {
+                i: [(np.zeros((4, 3), dtype=np.float32) + (i + 1 + style_index * 10), 1.0, True) for _ in range(4)]
+                for i in range(len(items))
+            }
+
+        def fake_verify(rows_list, target):
+            # Fail R1 (style_index=0 -> values < 10), pass R2 (style_index=1 -> values >= 10)
+            ok = float(rows_list[0][0, 0]) >= 10.0
+            return [{
+                'pred': target if ok else 'bad',
+                'mean_conf': 0.99 if ok else 0.1,
+                'min_conf': 0.99 if ok else 0.1,
+                'passed': ok,
+                'exact_case': ok,
+                'edit_sim': 1.0 if ok else 0.0,
+                'nar_sim': 1.0 if ok else 0.0,
+                'neatness': 0.0,
+                'clean_pass': ok,
+            } for _ in rows_list]
+
+        class FakeVerifier:
+            verify_batch = staticmethod(fake_verify)
+
+        fallback_calls = []
+        pen._sample_multi_word_batch = fake_multi
+        pen._write_luhman = lambda *a, **kw: fallback_calls.append(a[0])
+        msgs = []
+        with (
+            patch.object(ocr_verifier, 'is_available', return_value=True),
+            patch.object(ocr_verifier, 'get_verifier', return_value=FakeVerifier),
+        ):
+            out = pen.write_words_batch([('alpha', 0), ('bravo', 2)], progress=msgs.append)
+
+        self.assertEqual(len(out), 2)
+        self.assertEqual(fallback_calls, [])
+        self.assertEqual(len(batch_calls), 2)
+        self.assertEqual(batch_calls[0][1], 0)  # R1 base_idx = 0 % 2
+        self.assertEqual(batch_calls[1][1], 1)  # R2 shifted style_index = (0+1) % 2
+        self.assertEqual(pen.stats['r2_pass'], 2)
+        self.assertTrue(any('Batch R1:' in m for m in msgs))
+        self.assertTrue(any('Batch R2:' in m for m in msgs))
+
 
 if __name__ == '__main__':
     unittest.main()
